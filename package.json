@@ -5,14 +5,22 @@
   "type": "module",
   "description": "See what is filling your disk, while it scans",
   "license": "MIT",
-  "bin": { "disk": "./disk.ts" },
-  "scripts": {
-    "dev": "node disk.ts",
-    "build": "scriptc build disk.ts -o build/disk",
-    "test": "node --test test/*.test.ts"
+  "bin": {
+    "disk": "./disk.ts"
   },
-  "engines": { "node": ">=24" },
-  "dependencies": { "tui": "0.4.1" },
-  "devDependencies": { "scriptc": "^0.5.1" },
-  "allowScripts": { "scriptc@0.5.2": true }
+  "scripts": {
+    "dev": "bun disk.ts",
+    "demo": "bun disk.ts --demo",
+    "build": "scriptc build disk.ts -o build/disk",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "tui": "0.4.1"
+  },
+  "devDependencies": {
+    "scriptc": "^0.5.1"
+  },
+  "trustedDependencies": [
+    "scriptc"
+  ]
 }

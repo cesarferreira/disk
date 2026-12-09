@@ -13,27 +13,27 @@ GIF_TMP := build/gif
 help: ## List the targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[1m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-node_modules: package.json package-lock.json
-	npm install
+node_modules: package.json bun.lock
+	bun install
 	@touch node_modules
 
-deps: node_modules ## Install npm dependencies
+deps: node_modules ## Install dependencies with Bun
 
-dev: node_modules ## Scan your home folder with Node
-	node disk.ts
+dev: node_modules ## Pick a disk and scan it with Bun
+	bun disk.ts
 
-demo: node_modules ## Replay the scripted scan with Node
-	node disk.ts --demo
+demo: node_modules ## Replay the scripted scan with Bun
+	bun disk.ts --demo
 
 test: node_modules ## Run the tests
-	npm test
+	bun test
 
 $(BIN): node_modules *.ts
-	npx scriptc build disk.ts -o $(BIN)
+	bunx scriptc build disk.ts -o $(BIN)
 
 build: $(BIN) ## Build the native binary into build/disk
 
-run: $(BIN) ## Scan your home folder with the native binary
+run: $(BIN) ## Pick a disk and scan it with the native binary
 	./$(BIN)
 
 run-demo: $(BIN) ## Replay the scripted scan with the native binary
@@ -49,7 +49,7 @@ uninstall: ## Remove the installed binary
 
 gif: node_modules ## Record public/disk.gif from --demo (needs Pillow and ffmpeg)
 	rm -rf $(GIF_TMP) && mkdir -p $(GIF_TMP)
-	node scripts/gif-frames.ts $(GIF_TMP)/frames.jsonl
+	bun scripts/gif-frames.ts $(GIF_TMP)/frames.jsonl
 	GIF_FONT=$(GIF_FONT) GIF_FONT_BOLD=$(GIF_FONT_BOLD) python3 scripts/gif.py $(GIF_TMP)/frames.jsonl $(GIF_TMP)/png
 	ffmpeg -loglevel error -y -framerate 12 -i $(GIF_TMP)/png/f%04d.png -vf "palettegen=max_colors=128:stats_mode=diff" $(GIF_TMP)/palette.png
 	ffmpeg -loglevel error -y -framerate 12 -i $(GIF_TMP)/png/f%04d.png -i $(GIF_TMP)/palette.png -lavfi "paletteuse=dither=none:diff_mode=rectangle" -loop 0 public/disk.gif

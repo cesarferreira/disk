@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/cesarferreira/disk/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/cesarferreira/disk/actions/workflows/test.yml/badge.svg"></a>
-    <img alt="Node.js 24+" src="https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white">
+    <img alt="Bun" src="https://img.shields.io/badge/bun-1.x-000000?logo=bun&logoColor=white">
     <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white">
     <img alt="Built with tui" src="https://img.shields.io/badge/built%20with-tui-black">
     <img alt="Platforms: macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey">
@@ -16,11 +16,11 @@
   <img src="public/screenshot.png" width="900" alt="disk showing a 372 GB home folder: Library, Developer and Movies on top, Docker.raw as the largest file, 59 GB reclaimable">
 </div>
 
-`disk` walks a folder (your home folder by default) and fills in the dashboard as it goes: folders by size, the largest files, what kind of data it is, and how much could be deleted safely because it rebuilds on its own. Open any folder to see the same view for it.
+`disk` opens on your disks. Pick one, and it walks it and fills in the dashboard as it goes: folders by size, the largest files, what kind of data it is, and how much could be deleted safely because it rebuilds on its own. Open any folder to see the same view for it.
 
 ## Install
 
-You need Node.js 24 or later, clang and a linker:
+You need [Bun](https://bun.sh), clang and a linker:
 
 ```bash
 git clone https://github.com/cesarferreira/disk.git
@@ -37,8 +37,8 @@ sudo make install PREFIX=/usr/local
 ## Quick start
 
 ```bash
-disk                 # scan your home folder
-disk ~/Developer     # scan another folder
+disk                 # pick a disk to scan
+disk ~/Developer     # scan a folder straight away
 disk --demo          # replay a scripted scan of a made-up home folder
 ```
 
@@ -46,7 +46,7 @@ disk --demo          # replay a scripted scan of a made-up home folder
 
 | Flag | What it does |
 |---|---|
-| `[path]` | Folder to scan. Defaults to your home folder |
+| `[path]` | Folder to scan. Without one, `disk` opens on the disk picker |
 | `--demo` | Replay a scripted scan instead of reading the disk |
 | `-h`, `--help` | Show help |
 
@@ -54,9 +54,9 @@ disk --demo          # replay a scripted scan of a made-up home folder
 
 | Key | Action |
 |---|---|
-| `↑` / `↓` (`k` / `j`) | Select a folder |
-| `enter` (`→`, `l`) | Open the selected folder |
-| `esc` (`←`, `h`, `backspace`) | Go back up |
+| `↑` / `↓` (`k` / `j`) | Select a disk or folder |
+| `enter` (`→`, `l`) | Scan the selected disk, or open the selected folder |
+| `esc` (`←`, `h`, `backspace`) | Go back up, and from the top of a scan back to the disks |
 | `r` | Restart the scan |
 | `q` | Quit |
 
@@ -65,7 +65,7 @@ disk --demo          # replay a scripted scan of a made-up home folder
 - **Size** is the space a file takes on disk (`blocks × 512`), like `du`, so sparse files such as `Docker.raw` count for what they hold. Sizes use base 1000, like Finder.
 - It stays on the scanned folder's filesystem, skips symbolic links, and counts hard-linked files once.
 - Folders it can't read count as empty.
-- The walk runs on a worker thread, so a slow disk never freezes the screen.
+- The walk runs on 32 worker threads, so a slow disk never freezes the screen, and a network filesystem such as NFS, where every file is a round trip, is walked 32 files at a time.
 - **Free** is the space available on the volume the folder lives on.
 
 ## Reclaimable
@@ -102,8 +102,8 @@ Files are sorted by extension first, then by the folder they're in:
 ## Development
 
 ```bash
-make dev        # run from source with Node
-make demo       # replay the demo with Node
+make dev        # run from source with Bun
+make demo       # replay the demo with Bun
 make test       # run the tests
 make build      # build the native binary into build/disk
 make gif        # record public/disk.gif from --demo (needs Pillow and ffmpeg)
@@ -112,7 +112,7 @@ make gif        # record public/disk.gif from --demo (needs Pillow and ffmpeg)
 ## Requirements
 
 - macOS or Linux
-- Node.js 24+ to build or run from source
+- Bun to build or run from source
 - clang and a linker for the native binary
 
 ## Troubleshooting
@@ -120,6 +120,8 @@ make gif        # record public/disk.gif from --demo (needs Pillow and ffmpeg)
 **Some folders show as empty on macOS.** Folders such as `~/Library/Mail` are protected by privacy settings. Give your terminal Full Disk Access in System Settings → Privacy & Security, then press `r`.
 
 **The first scan is slow.** A cold filesystem cache makes every `lstat` hit the disk. The screen stays responsive, and scans after that are much faster.
+
+**A network home folder takes minutes.** On NFS every file costs a round trip, so a folder with hundreds of thousands of small files (`~/.cache/bazel`, `~/.npm`) takes a while even with 32 at a time. Filesystems don't store folder sizes, so there is no shortcut: `du` and Finder count every file too.
 
 ## License
 
