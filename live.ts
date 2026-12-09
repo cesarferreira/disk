@@ -5,10 +5,12 @@
 // thread at a time crawls. Each worker lists its folders one stat at a time, and the pool keeps
 // WORKERS of them going at once.
 
-import { statfsSync } from "node:fs"
-import { homedir } from "node:os"
+import { execFile } from "node:child_process"
+import { lstatSync, realpathSync, statfsSync } from "node:fs"
+import { homedir, platform } from "node:os"
 import { resolve } from "node:path"
 import { Worker } from "node:worker_threads"
+import { readMounts } from "./disks.ts"
 import { createScan, join, type Scan } from "./scan.ts"
 import type { Source } from "./source.ts"
 import type { Batch } from "./walk.ts"
@@ -86,6 +88,50 @@ function labelOf(path: string, home = homedir()) {
   return path
 }
 
+/** Captures the entry shown in the prompt so confirmation can reject a replacement. */
+function prepareDelete(root: string, path: string, directory: boolean) {
+  const prefix = join(root, "")
+  if (!path.startsWith(prefix) || path === prefix) {
+    throw new Error("The item must be inside the scan root.")
+  }
+  const base = realpathSync(root)
+  const target = join(base, path.slice(prefix.length))
+  const device = lstatSync(base).dev
+  const check = () => {
+    const stat = lstatSync(target)
+    if (stat.isSymbolicLink() || stat.isDirectory() !== directory || stat.dev !== device || realpathSync(target) !== target) {
+      throw new Error("The item changed or is outside the scanned filesystem.")
+    }
+    return stat
+  }
+  const original = check()
+
+  return async () => {
+    if (directory) {
+      const mounts = readMounts([])
+      if (mounts.length === 0 || mounts.some((mount) =>
+        mount.path === target || mount.path.startsWith(join(target, "")) ||
+        mount.path === path || mount.path.startsWith(join(path, "")),
+      )) {
+        throw new Error("The folder contains a mount point or its mounts could not be checked.")
+      }
+    }
+    if (realpathSync(root) !== base || check().ino !== original.ino) {
+      throw new Error("The item changed after the confirmation prompt opened.")
+    }
+    const args = directory ? ["-r", platform() === "darwin" ? "-x" : "--one-file-system"] : []
+    await new Promise<void>((done, fail) => {
+      execFile("/bin/rm", [...args, "--", target], { encoding: "utf8" }, (error, _stdout, stderr) => {
+        if (error) {
+          fail(new Error(stderr.split("\n", 1)[0] || error.message))
+        } else {
+          done()
+        }
+      })
+    })
+  }
+}
+
 function createLive(path = homedir()): Source {
   const root = resolve(path)
   // Fails here, before the screen opens, when the root can't be read.
@@ -121,4 +167,4 @@ function createLive(path = homedir()): Source {
   return source
 }
 
-export { crawl, createLive, labelOf }
+export { crawl, createLive, labelOf, prepareDelete }

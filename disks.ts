@@ -69,14 +69,14 @@ function worthScanning(mounts: readonly Mount[]) {
   })
 }
 
-function readMounts(): Mount[] {
+function readMounts(fallback: Mount[] = [{ device: "", path: "/", type: "" }]): Mount[] {
   try {
     if (platform() === "linux") {
       return parseProcMounts(readFileSync("/proc/self/mounts", "utf8"))
     }
     return parseBsdMounts(execFileSync("mount", [], { encoding: "utf8" }))
   } catch {
-    return [{ device: "", path: "/", type: "" }]
+    return fallback
   }
 }
 
@@ -113,4 +113,4 @@ function listDisks(home = homedir(), mounts: readonly Mount[] = readMounts()): D
   return [...disks, ...rest]
 }
 
-export { type DiskInfo, listDisks, type Mount, parseBsdMounts, parseProcMounts, worthScanning }
+export { type DiskInfo, listDisks, type Mount, parseBsdMounts, parseProcMounts, readMounts, worthScanning }

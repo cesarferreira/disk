@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {
+  center,
   createSpring,
   drawBox,
   type Frame,
@@ -14,10 +15,11 @@ import {
   text,
   truncate,
   widthOf,
+  wrap,
 } from "tui"
 import { createDemo } from "./demo.ts"
 import { type DiskInfo, listDisks } from "./disks.ts"
-import { createLive } from "./live.ts"
+import { createLive, prepareDelete } from "./live.ts"
 import { type FileInfo, type Folder, KINDS, relOf } from "./scan.ts"
 import type { Hex, Source } from "./source.ts"
 
@@ -31,6 +33,7 @@ const SELECTED = "#141c1e"
 const FREE = "#141a1c"
 const GREEN = "#6fcf8f"
 const BLUE = "#6b9ee8"
+const RED = "#e58b84"
 
 // Folders by rank: green for the largest, then teal, blue and grey.
 const PALETTE: readonly Hex[] = [
@@ -69,6 +72,14 @@ let selected = ""
 // Until a key moves the selection, it stays on the largest folder while the scan reorders them.
 let chose = false
 let order: Row[] = []
+let files: FileInfo[] = []
+let fileFocus = false
+let selectedFile = ""
+let canSelectFolder = false
+let deletion: { path: string; directory: boolean; remove: () => Promise<void> } | null = null
+let deleting = false
+let deleteError = ""
+let canConfirm = false
 let started = -1
 let startedWall = Date.now()
 // Seconds the scan took, once it's done.
@@ -99,6 +110,11 @@ function restart() {
   trail = []
   selected = ""
   chose = false
+  files = []
+  fileFocus = false
+  selectedFile = ""
+  deletion = null
+  deleteError = ""
   tookSeconds = -1
   bars.clear()
   ranks.clear()
@@ -314,11 +330,11 @@ function largestIn(folder: Folder, room: number) {
   const prefix = folder.path.endsWith("/") ? folder.path : `${folder.path}/`
   const found: FileInfo[] = []
   for (const file of source.scan.largest) {
+    if (found.length >= room) {
+      break
+    }
     if (file.path.startsWith(prefix)) {
       found.push(file)
-      if (found.length >= room) {
-        break
-      }
     }
   }
   return found
@@ -483,7 +499,7 @@ function drawFolders(frame: Frame, area: Rect, folder: Folder, bottom: number) {
 
   const listY = inner.y + 2
   const listRows = Math.max(0, inner.rows - 2 - bottom)
-  const at = order.findIndex((row) => row.key === selected)
+  const at = fileFocus ? -1 : order.findIndex((row) => row.key === selected)
   let top = 1
   for (const row of order) {
     top = Math.max(top, bars.get(row.key)?.value ?? 0)
@@ -505,7 +521,7 @@ function drawFolders(frame: Frame, area: Rect, folder: Folder, bottom: number) {
     const value = Math.max(0, bars.get(row.key)?.value ?? 0)
     const group = row.folder === null
     put(frame, inner.x, listY + y, "■", row.color, bg)
-    put(frame, nameX, listY + y, truncate(row.name, nameColumns), group ? MUTED : FG, bg, row.key === selected)
+    put(frame, nameX, listY + y, truncate(row.name, nameColumns), group ? MUTED : FG, bg, at === position)
     meter(frame, barX, listY + y, barColumns, value / top, group ? DIM : row.color, bg)
     if (row.folder && !row.folder.listed) {
       // Not reached yet: nothing to say about it.
@@ -562,19 +578,23 @@ function drawFiles(frame: Frame, area: Rect, folder: Folder, bottom: number) {
   putRight(frame, sizeEnd, inner.y, "SIZE", MUTED)
   putRight(frame, ageEnd, inner.y, "AGE", MUTED)
   rule(frame, inner.x, inner.y + 1, inner.columns)
-  const listRows = Math.max(0, inner.rows - 2 - bottom)
-  const files = largestIn(folder, listRows)
   if (files.length === 0) {
     put(frame, nameX, inner.y + 2, source.scan.done ? "no files here" : "looking…", DIM)
   }
   const now = source.now()
   files.forEach((file, index) => {
     const y = inner.y + 2 + index
-    put(frame, inner.x, y, "■", colorOfFile(folder, file))
-    put(frame, nameX, y, middle(file.name, sizeEnd - 9 - nameX), FG)
-    putRight(frame, sizeEnd, y, size(file.bytes), FG)
+    const active = fileFocus && file.path === selectedFile
+    const bg = active ? SELECTED : BG
+    if (active) {
+      paint(frame, { x: inner.x - 1, y, columns: inner.columns + 2, rows: 1 }, { bg })
+      put(frame, inner.x - 1, y, "▎", BLUE, bg)
+    }
+    put(frame, inner.x, y, "■", colorOfFile(folder, file), bg)
+    put(frame, nameX, y, middle(file.name, sizeEnd - 9 - nameX), FG, bg, active)
+    putRight(frame, sizeEnd, y, size(file.bytes), FG, bg)
     const when = age(file.mtime, now)
-    putRight(frame, ageEnd, y, when, MUTED)
+    putRight(frame, ageEnd, y, when, MUTED, bg)
   })
 
   if (bottom === 0) {
@@ -692,17 +712,48 @@ function drawFooter(frame: Frame, area: Rect, time: number) {
       ]
     : [
         ["↑↓", "select"],
-        ["enter", "open"],
+        ["tab", fileFocus ? "folders" : "files"],
+        ...(fileFocus ? [] : [["enter", "open"]]),
+        ...(source.live ? [["d", "delete"]] : []),
         ["esc", trail.length <= 1 && disks.length > 0 ? "disks" : "back"],
         ["r", "restart"],
         ["q", "quit"],
       ]
   let x = area.x
+  const gap = area.columns >= 90 ? 4 : 2
   for (const [keys, label] of hints) {
-    x = put(frame, x, area.y, keys ?? "", MUTED)
-    x = put(frame, x + 1, area.y, label ?? "", MUTED) + 4
+    x = put(frame, x, area.y, keys ?? "", keys === "d" ? RED : BLUE, BG, true)
+    x = put(frame, x + 1, area.y, label ?? "", MUTED) + gap
   }
-  putRight(frame, area.x + area.columns, area.y, clock(startedWall + time * 1000), MUTED)
+  if (x + 8 <= area.x + area.columns) {
+    putRight(frame, area.x + area.columns, area.y, clock(startedWall + time * 1000), MUTED)
+  }
+}
+
+function drawDeletion(frame: Frame) {
+  const detail = deletion ? JSON.stringify(deletion.path) : deleteError
+  const escaped = detail.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`)
+  const columns = Math.min(Math.max(52, widthOf(escaped) + 6), 96, frame.rect.columns - 4)
+  const lines = wrap(escaped, columns - 6)
+  const promptRows = deletion ? 1 : 0
+  const rows = lines.length + 5 + promptRows
+  const area = center(frame.rect, columns, rows)
+  const inner = inset(box(frame, area, deletion ? "PERMANENT DELETE" : "DELETE FAILED"), [1, 2])
+  const prompt = deleting ? "Deleting…" : deletion?.directory ? "Delete folder and its contents?" : "Delete this file?"
+  if (deletion) {
+    put(frame, inner.x, inner.y, truncate(prompt, inner.columns), RED, BG, true)
+  }
+  lines.slice(0, Math.max(0, inner.rows - 1 - promptRows)).forEach((line, index) => {
+    put(frame, inner.x, inner.y + promptRows + index, line, FG)
+  })
+  canConfirm = !!deletion && !deleting && area.rows === rows && inner.columns >= 33
+  if (inner.rows > 1 && !deleting) {
+    const y = inner.y + inner.rows - 1
+    const x = canConfirm ? put(frame, inner.x, y, "y delete    ", RED, BG, true) : inner.x
+    const hint = deleteError ? "esc dismiss" : canConfirm ? "n / esc cancel" : "esc cancel · resize to confirm"
+    put(frame, x, y, truncate(hint, inner.x + inner.columns - x), BLUE)
+  }
 }
 
 function view(frame: Frame) {
@@ -711,8 +762,14 @@ function view(frame: Frame) {
     startedWall = Date.now()
   }
   const time = (frame.time - started) / 1000
+  canConfirm = false
+  canSelectFolder = false
+  paint(frame, frame.rect, { bg: BG })
+  if (deletion || deleteError) {
+    drawDeletion(frame)
+    return
+  }
   if (picking) {
-    paint(frame, frame.rect, { bg: BG })
     drawDisks(frame, inset(frame.rect, [1, 3]), time)
     return
   }
@@ -725,7 +782,6 @@ function view(frame: Frame) {
   }
   const folder = current()
 
-  paint(frame, frame.rect, { bg: BG })
   const page = inset(frame.rect, [1, 3])
   // Short terminals lose the gaps between sections, the one between the stats and the scan last:
   // without it the scan line reads as part of the stats.
@@ -745,11 +801,18 @@ function view(frame: Frame) {
     1,
   ])
   if (!header || !line || !stats || !scanning || !bar || !axis || !panels || !footer) {
+    files = []
     return
   }
   // Borders and padding take four rows of the panel; the heading and its rule two more.
   const inside = panels.rows - 6
   const bottom = inside >= BOTTOM + 4 ? BOTTOM : 0
+  const wide = panels.columns >= 110
+  canSelectFolder = !fileFocus && panels.columns >= 46 && inside > bottom
+  files = wide || (fileFocus && panels.columns >= 28) ? largestIn(folder, inside - bottom) : []
+  if (!files.some((file) => file.path === selectedFile)) {
+    selectedFile = files[0]?.path ?? ""
+  }
   order = rank(folder, Math.max(1, inside - bottom))
   if (!chose || !order.some((row) => row.key === selected)) {
     selected = order[0]?.key ?? ""
@@ -770,12 +833,14 @@ function view(frame: Frame) {
   drawStats(frame, stats, folder)
   drawProgress(frame, scanning)
   drawStack(frame, bar, axis, folder)
-  if (panels.columns >= 110) {
+  if (wide) {
     const [left, right] = split(panels, "columns", [-16, -10], 2)
     if (left && right) {
       drawFolders(frame, left, folder, bottom)
       drawFiles(frame, right, folder, bottom)
     }
+  } else if (fileFocus) {
+    drawFiles(frame, panels, folder, bottom)
   } else {
     drawFolders(frame, panels, folder, bottom)
   }
@@ -784,12 +849,14 @@ function view(frame: Frame) {
 
 function open() {
   const row = order.find((item) => item.key === selected)
-  if (!row?.folder) {
+  if (fileFocus || !row?.folder) {
     return false
   }
   trail.push(row.folder)
   selected = ""
   chose = false
+  files = []
+  selectedFile = ""
   selectionRow.set(0)
   return true
 }
@@ -806,6 +873,8 @@ function back() {
   }
   selected = trail.pop()?.path ?? ""
   chose = true
+  files = []
+  selectedFile = ""
   return true
 }
 
@@ -835,8 +904,57 @@ function pickerKeys(key: Key) {
   return false
 }
 
+function beginDelete() {
+  if (!source.live) {
+    return false
+  }
+  const folder = canSelectFolder ? order.find((row) => row.key === selected)?.folder : null
+  const target = fileFocus ? files.find((file) => file.path === selectedFile) : folder
+  if (!target || (!fileFocus && folder?.parent !== current())) {
+    return false
+  }
+  try {
+    const directory = !fileFocus
+    deletion = { path: target.path, directory, remove: prepareDelete(source.scan.root.path, target.path, directory) }
+  } catch (error) {
+    deleteError = error instanceof Error ? error.message : String(error)
+  }
+  return true
+}
+
+async function confirmDelete(remove: () => Promise<void>) {
+  deleting = true
+  let failure = ""
+  try {
+    await remove()
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error)
+  }
+  const focus = fileFocus
+  restart()
+  fileFocus = focus
+  deleteError = failure
+  deleting = false
+}
+
 function keys(key: Key) {
-  if (matchesShortcut(key, "q") || matchesShortcut(key, "ctrl+c")) {
+  if (matchesShortcut(key, "ctrl+c")) {
+    process.exit(0)
+  }
+  if (deletion || deleteError) {
+    if (!deleting && (key.name === "escape" || matchesShortcut(key, "n"))) {
+      deletion = null
+      deleteError = ""
+      canConfirm = false
+      return true
+    }
+    if (deletion && canConfirm && !deleting && matchesShortcut(key, "y")) {
+      void confirmDelete(deletion.remove)
+      return true
+    }
+    return false
+  }
+  if (matchesShortcut(key, "q")) {
     process.exit(0)
   }
   if (picking) {
@@ -846,6 +964,13 @@ function keys(key: Key) {
     restart()
     return true
   }
+  if (key.name === "tab") {
+    fileFocus = !fileFocus
+    return true
+  }
+  if (matchesShortcut(key, "d")) {
+    return beginDelete()
+  }
   if (key.name === "enter" || key.name === "right" || matchesShortcut(key, "l")) {
     return open()
   }
@@ -854,6 +979,14 @@ function keys(key: Key) {
   }
   const move =
     key.name === "up" || matchesShortcut(key, "k") ? -1 : key.name === "down" || matchesShortcut(key, "j") ? 1 : 0
+  if (fileFocus) {
+    if (move !== 0 && files.length > 0) {
+      const at = files.findIndex((file) => file.path === selectedFile)
+      selectedFile = files[(at + move + files.length) % files.length]?.path ?? selectedFile
+      return true
+    }
+    return false
+  }
   if (move !== 0 && order.length > 0) {
     const at = order.findIndex((row) => row.key === selected)
     selected = order[(at + move + order.length) % order.length]?.key ?? selected
@@ -870,6 +1003,9 @@ Usage: disk [path] [--demo]
 Without a path, opens on your disks: pick one to scan. With a path, scans it.
 Shows folders by size, the largest files, and what could be deleted because
 it rebuilds on its own.
+
+  Tab         switch between folders and files
+  d           permanently delete the selected item after confirmation (y)
 
   --demo      replay a scripted scan of a made-up home folder instead
   -h, --help  show this help

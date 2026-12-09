@@ -62,11 +62,15 @@ disk --demo          # replay a scripted scan of a made-up home folder
 
 | Key | Action |
 |---|---|
-| `↑` / `↓` (`k` / `j`) | Select a disk or folder |
+| `↑` / `↓` (`k` / `j`) | Select a disk, folder, or file |
 | `enter` (`→`, `l`) | Scan the selected disk, or open the selected folder |
+| `tab` | Switch between folders and the largest files |
+| `d` | Permanently delete the selected file or folder, including any contents. Press `y` to confirm or `n` / `esc` to cancel |
 | `esc` (`←`, `h`, `backspace`) | Go back up, and from the top of a scan back to the disks |
 | `r` | Restart the scan |
 | `q` | Quit |
+
+After deletion, `disk` rescans from the scan root. Deletion is available in live scans only.
 
 ## How it counts
 
@@ -90,9 +94,6 @@ Folders that rebuild on their own when deleted. Only the outermost one counts, s
 | `~/.cache` | `~/.cache` |
 | `Gradle caches` | `~/.gradle/caches` |
 | `Cargo registry` | `~/.cargo/registry` |
-
-> [!NOTE]
-> `disk` only reads. It never deletes anything.
 
 ## By kind
 

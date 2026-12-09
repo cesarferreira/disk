@@ -1,7 +1,12 @@
 import assert from "node:assert/strict"
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import { createTestApp } from "tui"
-import { age, keys, middle, restart, size, view } from "../disk.ts"
+import { createDemo } from "../demo.ts"
+import { age, keys, middle, restart, size, use, view } from "../disk.ts"
+import { createLive } from "../live.ts"
 
 function run(ms: number, app: ReturnType<typeof createTestApp>) {
   for (let at = 0; at < ms; at += 33) {
@@ -60,6 +65,13 @@ test("a small terminal drops the files panel and folds folders that don't fit", 
   assert.match(screen, /FOLDERS BY SIZE/)
   assert.doesNotMatch(screen, /LARGEST FILES/)
   assert.match(screen, /■ \d+ more/)
+  assert.doesNotMatch(screen, /d delete/)
+  app.press("d")
+  assert.doesNotMatch(run(100, app), /PERMANENT DELETE/)
+  app.press("tab")
+  assert.match(run(100, app), /▎■ Docker\.raw/)
+  app.press("tab")
+  assert.match(run(100, app), /FOLDERS BY SIZE/)
 })
 
 test("a short terminal keeps a blank row between the stats and the scan line", () => {
@@ -70,4 +82,75 @@ test("a short terminal keeps a blank row between the stats and the scan line", (
   assert.ok(scanning > 0)
   assert.equal(lines[scanning - 1]?.trim(), "")
   assert.match(lines[scanning - 2] ?? "", /GB in ~/)
+})
+
+test("delete confirms the selected item, rejects replacements, and refreshes the live scan", async () => {
+  const root = mkdtempSync(join(tmpdir(), "disk-delete-"))
+  const folder = join(root, "sub")
+  const largeFile = join(root, "keep.bin")
+  const smallFile = join(root, "-delete.bin")
+  const original = join(root, "original.bin")
+  mkdirSync(folder)
+  writeFileSync(largeFile, Buffer.alloc(64 * 1024))
+  writeFileSync(smallFile, Buffer.alloc(32 * 1024))
+  writeFileSync(join(folder, "nested.txt"), "inside")
+  const source = createLive(root)
+  use(source)
+  const app = createTestApp({ columns: 100, rows: 30, fps: 30, view, keys })
+  const waitFor = async (pattern: RegExp) => {
+    let screen = run(100, app)
+    for (let wait = 0; !pattern.test(screen) && wait < 100; wait++) {
+      await new Promise((done) => setTimeout(done, 20))
+      screen = run(100, app)
+    }
+    assert.match(screen, pattern)
+  }
+  try {
+    await waitFor(/● DONE/)
+    const footer = app.screen().findIndex((line) => line.includes("d delete"))
+    assert.ok(footer >= 0)
+    assert.notEqual(app.cell(3, footer).fg, app.cell(6, footer).fg)
+
+    app.press("d")
+    assert.match(run(100, app), /Delete folder and its contents\?/)
+    app.press("enter")
+    assert.match(run(100, app), /PERMANENT DELETE/)
+    assert.ok(existsSync(join(folder, "nested.txt")))
+    app.press("n")
+
+    app.press("tab")
+    assert.match(run(100, app), /▎■ keep\.bin/)
+    app.press("down")
+    app.press("d")
+    assert.match(run(100, app), /\/-delete\.bin/)
+    renameSync(smallFile, original)
+    writeFileSync(smallFile, Buffer.alloc(48 * 1024))
+    app.press("y")
+    await waitFor(/DELETE FAILED/)
+    assert.ok(existsSync(smallFile) && existsSync(original))
+    app.press("escape")
+
+    await waitFor(/● DONE/)
+    app.press("down")
+    app.press("d")
+    assert.match(run(100, app), /\/-delete\.bin/)
+    app.press("y")
+    await waitFor(/● DONE/)
+    assert.equal(existsSync(smallFile), false)
+    assert.ok(existsSync(largeFile) && existsSync(original))
+    assert.doesNotMatch(run(100, app), /-delete\.bin/)
+
+    app.press("tab")
+    run(100, app)
+    app.press("d")
+    assert.match(run(100, app), /Delete folder and its contents\?/)
+    app.press("y")
+    await waitFor(/● DONE/)
+    assert.equal(existsSync(folder), false)
+    assert.ok(existsSync(largeFile))
+  } finally {
+    source.stop()
+    use(createDemo())
+    rmSync(root, { recursive: true, force: true })
+  }
 })
