@@ -70,7 +70,7 @@ disk --demo          # replay a scripted scan of a made-up home folder
 | `r` | Restart the scan |
 | `q` | Quit |
 
-After deletion, `disk` rescans from the scan root. Deletion is available in live scans only.
+Successful deletions update the current scan in place and keep the current folder open. A filesystem error during folder removal triggers a rescan because some contents may already have been removed. Deletion is available in live scans only.
 
 ## How it counts
 

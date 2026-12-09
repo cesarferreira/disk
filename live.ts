@@ -60,7 +60,9 @@ function crawl(root: string, scan: Scan, workers = WORKERS) {
       }
       busy--
       for (const [path, entries] of batch) {
-        scan.apply(path, entries)
+        if (!scan.apply(path, entries)) {
+          continue
+        }
         for (const entry of entries) {
           if (entry.dir) {
             queue.push(join(path, entry.name))
@@ -89,7 +91,7 @@ function labelOf(path: string, home = homedir()) {
 }
 
 /** Captures the entry shown in the prompt so confirmation can reject a replacement. */
-function prepareDelete(root: string, path: string, directory: boolean) {
+function prepareDelete(root: string, path: string, directory: boolean, onPartialFailure: () => void) {
   const prefix = join(root, "")
   if (!path.startsWith(prefix) || path === prefix) {
     throw new Error("The item must be inside the scan root.")
@@ -120,15 +122,22 @@ function prepareDelete(root: string, path: string, directory: boolean) {
       throw new Error("The item changed after the confirmation prompt opened.")
     }
     const args = directory ? ["-r", platform() === "darwin" ? "-x" : "--one-file-system"] : []
-    await new Promise<void>((done, fail) => {
-      execFile("/bin/rm", [...args, "--", target], { encoding: "utf8" }, (error, _stdout, stderr) => {
-        if (error) {
-          fail(new Error(stderr.split("\n", 1)[0] || error.message))
-        } else {
-          done()
-        }
+    try {
+      await new Promise<void>((done, fail) => {
+        execFile("/bin/rm", [...args, "--", target], { encoding: "utf8" }, (error, _stdout, stderr) => {
+          if (error) {
+            fail(new Error(stderr.split("\n", 1)[0] || error.message))
+          } else {
+            done()
+          }
+        })
       })
-    })
+    } catch (error) {
+      if (directory) {
+        onPartialFailure()
+      }
+      throw error
+    }
   }
 }
 

@@ -908,14 +908,28 @@ function beginDelete() {
   if (!source.live) {
     return false
   }
-  const folder = canSelectFolder ? order.find((row) => row.key === selected)?.folder : null
-  const target = fileFocus ? files.find((file) => file.path === selectedFile) : folder
-  if (!target || (!fileFocus && folder?.parent !== current())) {
+  const folder = !fileFocus && canSelectFolder ? order.find((row) => row.key === selected)?.folder : null
+  const file = fileFocus ? files.find((item) => item.path === selectedFile) : null
+  const target = folder ?? file
+  if (!target || (folder && folder.parent !== current())) {
     return false
   }
   try {
-    const directory = !fileFocus
-    deletion = { path: target.path, directory, remove: prepareDelete(source.scan.root.path, target.path, directory) }
+    const scan = source.scan
+    const directory = !!folder
+    const remove = prepareDelete(scan.root.path, target.path, directory, restart)
+    deletion = {
+      path: target.path,
+      directory,
+      remove: async () => {
+        await remove()
+        if (folder) {
+          scan.removeFolder(folder)
+        } else if (file) {
+          scan.removeFile(file)
+        }
+      },
+    }
   } catch (error) {
     deleteError = error instanceof Error ? error.message : String(error)
   }
@@ -924,16 +938,13 @@ function beginDelete() {
 
 async function confirmDelete(remove: () => Promise<void>) {
   deleting = true
-  let failure = ""
   try {
     await remove()
   } catch (error) {
-    failure = error instanceof Error ? error.message : String(error)
+    deleteError = error instanceof Error ? error.message : String(error)
   }
-  const focus = fileFocus
-  restart()
-  fileFocus = focus
-  deleteError = failure
+  deletion = null
+  canConfirm = false
   deleting = false
 }
 

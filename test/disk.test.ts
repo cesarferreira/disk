@@ -84,7 +84,7 @@ test("a short terminal keeps a blank row between the stats and the scan line", (
   assert.match(lines[scanning - 2] ?? "", /GB in ~/)
 })
 
-test("delete confirms the selected item, rejects replacements, and refreshes the live scan", async () => {
+test("delete confirms the selected item, rejects replacements, and keeps the current scan", async () => {
   const root = mkdtempSync(join(tmpdir(), "disk-delete-"))
   const folder = join(root, "sub")
   const largeFile = join(root, "keep.bin")
@@ -96,7 +96,7 @@ test("delete confirms the selected item, rejects replacements, and refreshes the
   writeFileSync(join(folder, "nested.txt"), "inside")
   const source = createLive(root)
   use(source)
-  const app = createTestApp({ columns: 100, rows: 30, fps: 30, view, keys })
+  const app = createTestApp({ columns: 110, rows: 30, fps: 30, view, keys })
   const waitFor = async (pattern: RegExp) => {
     let screen = run(100, app)
     for (let wait = 0; !pattern.test(screen) && wait < 100; wait++) {
@@ -107,6 +107,9 @@ test("delete confirms the selected item, rejects replacements, and refreshes the
   }
   try {
     await waitFor(/● DONE/)
+    const scan = source.scan
+    const lists = scan.lists
+    const finishedAt = scan.finishedAt
     const footer = app.screen().findIndex((line) => line.includes("d delete"))
     assert.ok(footer >= 0)
     assert.notEqual(app.cell(3, footer).fg, app.cell(6, footer).fg)
@@ -131,7 +134,6 @@ test("delete confirms the selected item, rejects replacements, and refreshes the
     app.press("escape")
 
     await waitFor(/● DONE/)
-    app.press("down")
     app.press("d")
     assert.match(run(100, app), /\/-delete\.bin/)
     app.press("y")
@@ -139,8 +141,25 @@ test("delete confirms the selected item, rejects replacements, and refreshes the
     assert.equal(existsSync(smallFile), false)
     assert.ok(existsSync(largeFile) && existsSync(original))
     assert.doesNotMatch(run(100, app), /-delete\.bin/)
+    assert.equal(source.scan, scan)
+    assert.equal(scan.files, 2)
 
     app.press("tab")
+    run(100, app)
+    app.press("enter")
+    assert.match(run(100, app), /DISK {3}\/.*\/sub/)
+    app.press("tab")
+    run(100, app)
+    app.press("d")
+    assert.match(run(100, app), /\/sub\/nested\.txt/)
+    app.press("y")
+    await waitFor(/DISK {3}\/.*\/sub/)
+    assert.equal(existsSync(join(folder, "nested.txt")), false)
+    assert.equal(scan.files, 1)
+
+    app.press("tab")
+    run(100, app)
+    app.press("escape")
     run(100, app)
     app.press("d")
     assert.match(run(100, app), /Delete folder and its contents\?/)
@@ -148,6 +167,9 @@ test("delete confirms the selected item, rejects replacements, and refreshes the
     await waitFor(/● DONE/)
     assert.equal(existsSync(folder), false)
     assert.ok(existsSync(largeFile))
+    assert.equal(source.scan, scan)
+    assert.equal(scan.lists, lists)
+    assert.equal(scan.finishedAt, finishedAt)
   } finally {
     source.stop()
     use(createDemo())
