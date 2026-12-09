@@ -1,6 +1,7 @@
-// The scan: a depth-first walk that lists one folder at a time, so the dashboard can draw between
-// steps and every number grows while it runs. Folders hold running totals; files are only counted,
-// except the largest ones, which are kept by name.
+// The scan: the tree of folders and their running totals, built one folder listing at a time so
+// every number grows while it runs. Listings come from a walk on a worker thread (`apply`), or, for
+// the demo, from a lister it calls itself (`step`). Files are only counted, except the largest ones,
+// which are kept by name.
 
 /** One thing in a folder. `count` > 1 stands for that many files together (the demo uses it). */
 interface Entry {
@@ -69,8 +70,10 @@ interface Scan {
   largest: FileInfo[]
   // Every reclaimable folder found, outermost only.
   reclaimable: Folder[]
-  /** Lists folders until `lists` more are done or `ms` milliseconds pass, whichever is first. */
+  /** Lists folders with its own lister until `lists` more are done or `ms` milliseconds pass. */
   step(limit: { lists?: number; ms?: number }): void
+  /** Adds a folder's listing made elsewhere. Each folder is applied once, after its parent. */
+  apply(path: string, entries: readonly Entry[]): void
   /** How far the walk is, 0 to 1. */
   progress(): number
 }
@@ -185,9 +188,11 @@ function relOf(root: Folder, folder: Folder) {
   return folder === root ? "" : folder.path.slice(join(root.path, "").length)
 }
 
-function createScan(lister: Lister, rootPath: string, clock: () => number = Date.now): Scan {
+function createScan(lister: Lister | null, rootPath: string, clock: () => number = Date.now): Scan {
   const root = createFolder(rootPath, rootPath, null, null, null)
+  // Folders found but not listed yet: in walk order for `step`, by path for `apply`.
   const stack: Folder[] = [root]
+  const waiting = new Map<string, Folder>([[rootPath, root]])
 
   const finish = (folder: Folder) => {
     let current: Folder | null = folder
@@ -224,10 +229,10 @@ function createScan(lister: Lister, rootPath: string, clock: () => number = Date
     }
   }
 
-  const listOne = (folder: Folder) => {
+  const listOne = (folder: Folder, entries: readonly Entry[]) => {
+    waiting.delete(folder.path)
     scan.at = folder.path
     scan.lists += 1
-    const entries = lister.list(folder.path) ?? []
     const names = new Set(entries.map((entry) => entry.name))
     const parentRel = relOf(root, folder)
     const subfolders: Folder[] = []
@@ -238,6 +243,7 @@ function createScan(lister: Lister, rootPath: string, clock: () => number = Date
         const reclaim = inside ? null : reclaimOf(rel, entry.name, names)
         const child = createFolder(entry.name, join(folder.path, entry.name), folder, tagOf(entry.name, reclaim, folder.tag), reclaim)
         subfolders.push(child)
+        waiting.set(child.path, child)
         if (reclaim) {
           scan.reclaimable.push(child)
         }
@@ -259,13 +265,19 @@ function createScan(lister: Lister, rootPath: string, clock: () => number = Date
     folder.children = subfolders
     folder.listed = true
     folder.pending += subfolders.length
-    for (let index = subfolders.length - 1; index >= 0; index--) {
+    // Only `step` walks the stack; `apply` gets its folders by path.
+    for (let index = subfolders.length - 1; lister && index >= 0; index--) {
       const child = subfolders[index]
       if (child) {
         stack.push(child)
       }
     }
     finish(folder)
+    if (root.done && !scan.done) {
+      scan.done = true
+      scan.finishedAt = clock()
+      scan.at = rootPath
+    }
   }
 
   const hasReclaimAbove = (folder: Folder) => {
@@ -309,20 +321,21 @@ function createScan(lister: Lister, rootPath: string, clock: () => number = Date
     step: ({ lists = Number.POSITIVE_INFINITY, ms = Number.POSITIVE_INFINITY }) => {
       const until = clock() + ms
       let left = lists
-      while (left > 0 && stack.length > 0) {
+      while (left > 0 && stack.length > 0 && lister) {
         const next = stack.pop()
-        if (next) {
-          listOne(next)
+        if (next && !next.listed) {
+          listOne(next, lister.list(next.path) ?? [])
         }
         left--
         if (ms !== Number.POSITIVE_INFINITY && clock() >= until) {
           break
         }
       }
-      if (stack.length === 0 && !scan.done) {
-        scan.done = true
-        scan.finishedAt = clock()
-        scan.at = rootPath
+    },
+    apply: (path, entries) => {
+      const folder = waiting.get(path)
+      if (folder) {
+        listOne(folder, entries)
       }
     },
     progress: () => (scan.done ? 1 : progressOf(root, 3)),

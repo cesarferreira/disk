@@ -1,57 +1,13 @@
-// The real filesystem: lists folders with lstat, the way `du -x` counts them. It stays on the
-// root's filesystem, skips symbolic links, counts hard-linked files once, and uses the blocks a
-// file takes on disk, so sparse files such as Docker.raw count for what they hold.
+// The real filesystem: a worker thread walks it (walk.ts) and the main thread only adds what it
+// finds to the scan, so the screen keeps drawing however slow the disk is.
 
-import { lstatSync, readdirSync, statfsSync } from "node:fs"
+import { statfsSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
-import { createScan, type Entry, join, type Lister } from "./scan.ts"
+import { Worker } from "node:worker_threads"
+import { createScan } from "./scan.ts"
 import type { Source } from "./source.ts"
-
-// Milliseconds of scanning between yields, so frames keep drawing.
-const SLICE = 24
-
-function createLister(root: string): Lister {
-  const device = lstatSync(root).dev
-  const seen = new Set<string>()
-  return {
-    list: (path) => {
-      let names: string[]
-      try {
-        names = readdirSync(path)
-      } catch {
-        return null
-      }
-      const entries: Entry[] = []
-      for (const name of names) {
-        try {
-          const stat = lstatSync(join(path, name))
-          if (stat.isSymbolicLink()) {
-            continue
-          }
-          if (stat.isDirectory()) {
-            if (stat.dev === device) {
-              entries.push({ name, dir: true, bytes: 0, mtime: stat.mtimeMs })
-            }
-            continue
-          }
-          if (stat.nlink > 1) {
-            const key = `${stat.dev}:${stat.ino}`
-            if (seen.has(key)) {
-              continue
-            }
-            seen.add(key)
-          }
-          const bytes = typeof stat.blocks === "number" && stat.blocks >= 0 ? stat.blocks * 512 : stat.size
-          entries.push({ name, dir: false, bytes, mtime: stat.mtimeMs })
-        } catch {
-          // Gone or unreadable since it was listed.
-        }
-      }
-      return entries
-    },
-  }
-}
+import type { Batch } from "./walk.ts"
 
 /** "~" for the home folder, "~/x" inside it, the absolute path otherwise. */
 function labelOf(path: string, home = homedir()) {
@@ -66,22 +22,24 @@ function labelOf(path: string, home = homedir()) {
 
 function createLive(path = homedir()): Source {
   const root = resolve(path)
-  let generation = 0
+  // Fails here, before the screen opens, when the root can't be read.
+  statfsSync(root)
+  let worker: Worker | null = null
 
   const start = () => {
-    const scan = createScan(createLister(root), root)
-    const mine = ++generation
-    const run = () => {
-      // A restart leaves the old scan behind.
-      if (mine !== generation) {
+    void worker?.terminate()
+    const scan = createScan(null, root)
+    const mine = new Worker(new URL("./scan-worker.ts", import.meta.url), { workerData: { root } })
+    mine.on("message", (batch: Batch) => {
+      // A restart leaves the old walk behind.
+      if (mine !== worker) {
         return
       }
-      scan.step({ ms: SLICE })
-      if (!scan.done) {
-        setTimeout(run, 1)
+      for (const [folder, entries] of batch) {
+        scan.apply(folder, entries)
       }
-    }
-    setTimeout(run, 1)
+    })
+    worker = mine
     return scan
   }
 
@@ -106,4 +64,4 @@ function createLive(path = homedir()): Source {
   return source
 }
 
-export { createLister, createLive, labelOf }
+export { createLive, labelOf }

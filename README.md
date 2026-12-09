@@ -65,6 +65,7 @@ disk --demo          # replay a scripted scan of a made-up home folder
 - **Size** is the space a file takes on disk (`blocks × 512`), like `du`, so sparse files such as `Docker.raw` count for what they hold. Sizes use base 1000, like Finder.
 - It stays on the scanned folder's filesystem, skips symbolic links, and counts hard-linked files once.
 - Folders it can't read count as empty.
+- The walk runs on a worker thread, so a slow disk never freezes the screen.
 - **Free** is the space available on the volume the folder lives on.
 
 ## Reclaimable
@@ -118,7 +119,7 @@ make gif        # record public/disk.gif from --demo (needs Pillow and ffmpeg)
 
 **Some folders show as empty on macOS.** Folders such as `~/Library/Mail` are protected by privacy settings. Give your terminal Full Disk Access in System Settings → Privacy & Security, then press `r`.
 
-**The first scan is slow.** A cold filesystem cache makes every `lstat` hit the disk. Scans after that are much faster.
+**The first scan is slow.** A cold filesystem cache makes every `lstat` hit the disk. The screen stays responsive, and scans after that are much faster.
 
 ## License
 
