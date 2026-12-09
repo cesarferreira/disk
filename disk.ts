@@ -16,6 +16,7 @@ import {
   widthOf,
 } from "tui"
 import { createDemo } from "./demo.ts"
+import { type DiskInfo, listDisks } from "./disks.ts"
 import { createLive } from "./live.ts"
 import { type FileInfo, type Folder, KINDS, relOf } from "./scan.ts"
 import type { Hex, Source } from "./source.ts"
@@ -77,6 +78,14 @@ const ranks = new Map<string, Spring>()
 const selectionRow = createSpring(0, { stiffness: 300, damping: 28 })
 const progress = createSpring(0, { stiffness: 120, damping: 20 })
 
+// The disk picker: the disks to choose from (none when a path or --demo was given), whether it is
+// showing, which disk is selected, and how a chosen disk is scanned.
+let disks: DiskInfo[] = []
+let picking = false
+let pickedRow = 0
+let scanOf: (path: string) => Source = createLive
+const pickedSpring = createSpring(0, { stiffness: 300, damping: 28 })
+
 function use(next: Source) {
   source = next
   restart()
@@ -94,6 +103,15 @@ function restart() {
   bars.clear()
   ranks.clear()
   progress.set(0)
+}
+
+/** Opens on the disk picker; `make` scans the disk chosen. */
+function pick(list: DiskInfo[], make: (path: string) => Source = createLive) {
+  disks = list
+  scanOf = make
+  picking = list.length > 0
+  pickedRow = 0
+  pickedSpring.set(0)
 }
 
 function current() {
@@ -277,7 +295,8 @@ function reclaimableIn(folder: Folder) {
   }
   return [...groups.entries()]
     .map(([name, group]) => ({ name, ...group }))
-    .filter((group) => group.bytes > 0)
+    // Under a megabyte isn't worth a row.
+    .filter((group) => group.bytes >= 1e6)
     .sort((left, right) => right.bytes - left.bytes)
 }
 
@@ -576,14 +595,108 @@ function drawFiles(frame: Frame, area: Rect, folder: Folder, bottom: number) {
   })
 }
 
-function drawFooter(frame: Frame, area: Rect, time: number) {
-  const hints = [
-    ["↑↓", "select"],
-    ["enter", "open"],
-    ["esc", "back"],
-    ["r", "restart"],
-    ["q", "quit"],
+/** The picker: every disk with how full it is. */
+function drawDisks(frame: Frame, page: Rect, time: number) {
+  const gap = page.rows >= 24 ? 1 : 0
+  const [header, line, , stats, , panel, , footer] = split(page, "rows", [1, 1, gap, 2, gap, -1, gap, 1])
+  if (!header || !line || !stats || !panel || !footer) {
+    return
+  }
+  const x = put(frame, header.x, header.y, "DISK", FG, BG, true)
+  put(frame, x + 3, header.y, "/  disks", MUTED)
+  rule(frame, line.x, line.y, line.columns)
+
+  let used = 0
+  let free = 0
+  for (const disk of disks) {
+    used += disk.used
+    free += disk.free
+  }
+  const fullest = [...disks].sort((left, right) => right.used / Math.max(1, right.total) - left.used / Math.max(1, left.total))[0]
+  const cells = split(stats, "columns", [-1, -1, -1, -1], 3)
+  const items: [string, [string, Hex][]][] = [
+    ["DISKS", [[String(disks.length), FG], [" mounted", MUTED]]],
+    ["USED", [[size(used), FG], [" in all", MUTED]]],
+    ["FREE", [[size(free), FG], [" in all", MUTED]]],
+    ["FULLEST", fullest ? [[fullest.label, FG], [` ${percent(fullest.used, fullest.total)} full`, MUTED]] : [["—", DIM]]],
   ]
+  items.forEach(([label, parts], index) => {
+    const cell = cells[index]
+    if (!cell) {
+      return
+    }
+    if (index > 0) {
+      put(frame, cell.x - 2, cell.y, "│", RULE)
+      put(frame, cell.x - 2, cell.y + 1, "│", RULE)
+    }
+    put(frame, cell.x, cell.y, label, MUTED)
+    let at = cell.x
+    for (const [value, color] of parts) {
+      at = text(frame, at, cell.y + 1, value, { fg: color, bg: BG }, cell)
+    }
+  })
+
+  const inner = inset(box(frame, panel, "DISKS"), [1, 2])
+  if (inner.rows < 3 || inner.columns < 40) {
+    return
+  }
+  const end = inner.x + inner.columns
+  const nameX = inner.x + 2
+  const fullEnd = end
+  const sizeEnd = end - 8
+  const freeEnd = sizeEnd - 11
+  const usedEnd = freeEnd - 11
+  const typeX = nameX + Math.min(28, Math.max(14, Math.round(inner.columns * 0.25)))
+  const barX = typeX + 8
+  const barColumns = usedEnd - 10 - barX
+  put(frame, nameX, inner.y, "DISK", MUTED)
+  put(frame, typeX, inner.y, "TYPE", MUTED)
+  putRight(frame, usedEnd, inner.y, "USED", MUTED)
+  putRight(frame, freeEnd, inner.y, "FREE", MUTED)
+  putRight(frame, sizeEnd, inner.y, "SIZE", MUTED)
+  putRight(frame, fullEnd, inner.y, "FULL", MUTED)
+  rule(frame, inner.x, inner.y + 1, inner.columns)
+  const listY = inner.y + 2
+  const rows = Math.max(0, inner.rows - 2)
+  pickedSpring.to(pickedRow)
+  const selectedY = Math.round(pickedSpring.update(frame))
+  // The used bars fill in over the first second.
+  const reveal = Math.min(1, time / 0.8)
+  disks.slice(0, rows).forEach((disk, index) => {
+    const y = listY + index
+    const bg = index === selectedY ? SELECTED : BG
+    if (index === selectedY) {
+      paint(frame, { x: inner.x - 1, y, columns: inner.columns + 2, rows: 1 }, { bg: SELECTED })
+      put(frame, inner.x - 1, y, "▎", GREEN, SELECTED)
+    }
+    const color = PALETTE[Math.min(PALETTE.length - 1, index * 2)] ?? REST
+    const share = disk.used / Math.max(1, disk.total)
+    put(frame, inner.x, y, "■", color, bg)
+    put(frame, nameX, y, truncate(disk.label, typeX - nameX - 2), FG, bg, index === pickedRow)
+    put(frame, typeX, y, truncate(disk.type, 7), MUTED, bg)
+    meter(frame, barX, y, barColumns, share * reveal, share >= 0.9 ? "#e0675f" : share >= 0.75 ? "#d9c86a" : color, bg)
+    putRight(frame, usedEnd, y, size(disk.used), FG, bg)
+    putRight(frame, freeEnd, y, size(disk.free), FG, bg)
+    putRight(frame, sizeEnd, y, size(disk.total), MUTED, bg)
+    putRight(frame, fullEnd, y, `${Math.round(share * 100)}%`, MUTED, bg)
+  })
+  drawFooter(frame, footer, time)
+}
+
+function drawFooter(frame: Frame, area: Rect, time: number) {
+  const hints = picking
+    ? [
+        ["↑↓", "select"],
+        ["enter", "scan"],
+        ["q", "quit"],
+      ]
+    : [
+        ["↑↓", "select"],
+        ["enter", "open"],
+        ["esc", trail.length <= 1 && disks.length > 0 ? "disks" : "back"],
+        ["r", "restart"],
+        ["q", "quit"],
+      ]
   let x = area.x
   for (const [keys, label] of hints) {
     x = put(frame, x, area.y, keys ?? "", MUTED)
@@ -598,6 +711,11 @@ function view(frame: Frame) {
     startedWall = Date.now()
   }
   const time = (frame.time - started) / 1000
+  if (picking) {
+    paint(frame, frame.rect, { bg: BG })
+    drawDisks(frame, inset(frame.rect, [1, 3]), time)
+    return
+  }
   source.tick(time)
   if (source.scan.done && tookSeconds < 0) {
     tookSeconds = time
@@ -678,16 +796,51 @@ function open() {
 
 function back() {
   if (trail.length <= 1) {
-    return false
+    if (disks.length === 0) {
+      return false
+    }
+    source.stop()
+    picking = true
+    started = -1
+    return true
   }
   selected = trail.pop()?.path ?? ""
   chose = true
   return true
 }
 
+function pickerKeys(key: Key) {
+  if (key.name === "enter" || key.name === "right" || matchesShortcut(key, "l")) {
+    const disk = disks[pickedRow]
+    if (!disk) {
+      return false
+    }
+    try {
+      source = scanOf(disk.path)
+    } catch {
+      // Unmounted or unreadable since the list was made: stay on the picker.
+      return false
+    }
+    picking = false
+    started = -1
+    restart()
+    return true
+  }
+  const move =
+    key.name === "up" || matchesShortcut(key, "k") ? -1 : key.name === "down" || matchesShortcut(key, "j") ? 1 : 0
+  if (move !== 0 && disks.length > 0) {
+    pickedRow = (pickedRow + move + disks.length) % disks.length
+    return true
+  }
+  return false
+}
+
 function keys(key: Key) {
   if (matchesShortcut(key, "q") || matchesShortcut(key, "ctrl+c")) {
     process.exit(0)
+  }
+  if (picking) {
+    return pickerKeys(key)
   }
   if (matchesShortcut(key, "r")) {
     restart()
@@ -714,8 +867,9 @@ const HELP = `disk: see what is filling your disk, while it scans
 
 Usage: disk [path] [--demo]
 
-Scans path (your home folder by default) and shows its folders by size,
-its largest files, and what could be deleted because it rebuilds on its own.
+Without a path, opens on your disks: pick one to scan. With a path, scans it.
+Shows folders by size, the largest files, and what could be deleted because
+it rebuilds on its own.
 
   --demo      replay a scripted scan of a made-up home folder instead
   -h, --help  show this help
@@ -733,7 +887,9 @@ if (import.meta.main) {
     process.stderr.write(`disk: unknown option ${unknown ?? paths[1]}\n\n${HELP}`)
     process.exit(2)
   }
-  if (!args.includes("--demo")) {
+  if (!args.includes("--demo") && paths.length === 0) {
+    pick(listDisks())
+  } else if (!args.includes("--demo")) {
     try {
       use(createLive(paths[0]))
     } catch (error) {
@@ -744,4 +900,4 @@ if (import.meta.main) {
   runApp({ fps: 30, view, keys })
 }
 
-export { age, keys, middle, restart, size, sizeParts, use, view }
+export { age, keys, middle, pick, restart, size, sizeParts, use, view }
