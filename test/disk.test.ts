@@ -61,3 +61,13 @@ test("a small terminal drops the files panel and folds folders that don't fit", 
   assert.doesNotMatch(screen, /LARGEST FILES/)
   assert.match(screen, /■ \d+ more/)
 })
+
+test("a short terminal keeps a blank row between the stats and the scan line", () => {
+  restart()
+  const app = createTestApp({ columns: 160, rows: 30, fps: 30, view, keys })
+  const lines = run(3000, app).split("\n")
+  const scanning = lines.findIndex((line) => /^ {3}SCANNING/.test(line))
+  assert.ok(scanning > 0)
+  assert.equal(lines[scanning - 1]?.trim(), "")
+  assert.match(lines[scanning - 2] ?? "", /GB in ~/)
+})

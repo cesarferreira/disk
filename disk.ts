@@ -609,13 +609,15 @@ function view(frame: Frame) {
 
   paint(frame, frame.rect, { bg: BG })
   const page = inset(frame.rect, [1, 3])
+  // Short terminals lose the gaps between sections, the one between the stats and the scan last:
+  // without it the scan line reads as part of the stats.
   const gap = page.rows >= 34 ? 1 : 0
   const [header, line, , stats, , scanning, bar, axis, , panels, , footer] = split(page, "rows", [
     1,
     1,
     gap,
     2,
-    gap,
+    page.rows >= 20 ? 1 : 0,
     1,
     page.rows >= 26 ? 2 : 1,
     1,
