@@ -13,12 +13,20 @@
     <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
   </p>
 
-  <img src="public/screenshot.png" width="900" alt="disk showing a 372 GB home folder: Library, Developer and Movies on top, Docker.raw as the largest file, 59 GB reclaimable">
+  <img src="public/disk.gif" width="900" alt="disk picking a disk, scanning a 372 GB home folder as Library, Developer and Movies fill in, then opening Library">
 </div>
 
 `disk` opens on your disks. Pick one, and it walks it and fills in the dashboard as it goes: folders by size, the largest files, what kind of data it is, and how much could be deleted safely because it rebuilds on its own. Open any folder to see the same view for it.
 
 ## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cesarferreira/disk/main/install.sh | sh
+```
+
+This downloads the prebuilt binary for your machine (macOS on Apple silicon, Linux x64 or arm64) from the latest release into `~/.local/bin`. Set `DISK_INSTALL_DIR` to put it elsewhere, or `DISK_VERSION=v0.1.0` to pin a release.
+
+### From source
 
 You need [Bun](https://bun.sh), clang and a linker:
 
@@ -106,13 +114,16 @@ make dev        # run from source with Bun
 make demo       # replay the demo with Bun
 make test       # run the tests
 make build      # build the native binary into build/disk
-make gif        # record public/disk.gif from --demo (needs Pillow and ffmpeg)
+make gif        # record public/disk.gif from made-up disks and --demo (needs Pillow and ffmpeg)
+make release VERSION=0.2.0   # tag and publish; CI attaches the binaries
 ```
+
+`make gif` reads nothing from your machine: `scripts/gif-frames.ts` plays a scripted session on made-up disks and the demo home folder, and `scripts/gif.py` draws it. Point `GIF_FONT` and `GIF_FONT_BOLD` at any monospace TTF files.
 
 ## Requirements
 
 - macOS or Linux
-- Bun to build or run from source
+- curl and tar for the installer, or Bun to build or run from source
 - clang and a linker for the native binary
 
 ## Troubleshooting
