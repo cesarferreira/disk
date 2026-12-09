@@ -22,6 +22,8 @@ interface Source {
   tick(time: number): void
   /** Starts a new scan of the same root. */
   restart(): void
+  /** Stops scanning for good: the dashboard is leaving this source. */
+  stop(): void
 }
 
 export type { DiskSpace, Hex, Source }

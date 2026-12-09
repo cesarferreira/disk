@@ -228,6 +228,7 @@ function createDemo(): Source {
     restart: () => {
       source.scan = createScan(lister, ROOT, () => now)
     },
+    stop: () => {},
   }
   return source
 }

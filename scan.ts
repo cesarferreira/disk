@@ -11,6 +11,8 @@ interface Entry {
   // Milliseconds since the epoch.
   mtime: number
   count?: number
+  // Set on a file with more than one hard link: the same key means the same file, counted once.
+  link?: string
 }
 
 /** Where entries come from: the real filesystem or the demo's made-up one. */
@@ -193,6 +195,7 @@ function createScan(lister: Lister | null, rootPath: string, clock: () => number
   // Folders found but not listed yet: in walk order for `step`, by path for `apply`.
   const stack: Folder[] = [root]
   const waiting = new Map<string, Folder>([[rootPath, root]])
+  const links = new Set<string>()
 
   const finish = (folder: Folder) => {
     let current: Folder | null = folder
@@ -248,6 +251,12 @@ function createScan(lister: Lister | null, rootPath: string, clock: () => number
           scan.reclaimable.push(child)
         }
         continue
+      }
+      if (entry.link !== undefined) {
+        if (links.has(entry.link)) {
+          continue
+        }
+        links.add(entry.link)
       }
       const count = entry.count ?? 1
       const kind = kindOf(entry.name, folder.tag)

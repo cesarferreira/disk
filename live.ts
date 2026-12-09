@@ -1,13 +1,79 @@
-// The real filesystem: a worker thread walks it (walk.ts) and the main thread only adds what it
-// finds to the scan, so the screen keeps drawing however slow the disk is.
+// The real filesystem: a pool of worker threads lists folders and the main thread only adds what
+// they find to the scan, so the screen keeps drawing however slow the disk is.
+//
+// On a network filesystem such as NFS every stat is a round trip of about a millisecond, so one
+// thread at a time crawls. Each worker lists its folders one stat at a time, and the pool keeps
+// WORKERS of them going at once.
 
 import { statfsSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { Worker } from "node:worker_threads"
-import { createScan } from "./scan.ts"
+import { createScan, join, type Scan } from "./scan.ts"
 import type { Source } from "./source.ts"
 import type { Batch } from "./walk.ts"
+
+// Waiting on the network costs no CPU, so this doesn't follow the cores. On NFS, 16 workers took
+// 97 s for a cache of 128k files, 32 took 44 s, and 64 no less: the server is the limit by then.
+const WORKERS = 32
+// The most folders a worker gets at once: more means fewer messages, fewer means a fairer share.
+const CHUNK = 8
+
+/** Walks `root` with a pool of workers into `scan`; returns a function that stops it. */
+function crawl(root: string, scan: Scan, workers = WORKERS) {
+  const queue = [root]
+  const idle: Worker[] = []
+  const pool: Worker[] = []
+  let busy = 0
+  let stopped = false
+
+  const stop = () => {
+    stopped = true
+    for (const worker of pool) {
+      void worker.terminate()
+    }
+  }
+
+  const feed = () => {
+    while (idle.length > 0 && queue.length > 0) {
+      const worker = idle.pop()
+      if (!worker) {
+        break
+      }
+      // Share the queue across the idle workers, from the deepest folders found last.
+      const take = Math.max(1, Math.min(CHUNK, Math.ceil(queue.length / (idle.length + 1))))
+      worker.postMessage(queue.splice(Math.max(0, queue.length - take), take))
+      busy++
+    }
+    if (busy === 0 && queue.length === 0) {
+      stop()
+    }
+  }
+
+  for (let index = 0; index < workers; index++) {
+    const worker = new Worker(new URL("./scan-worker.ts", import.meta.url), { workerData: { root } })
+    worker.on("message", (batch: Batch) => {
+      if (stopped) {
+        return
+      }
+      busy--
+      for (const [path, entries] of batch) {
+        scan.apply(path, entries)
+        for (const entry of entries) {
+          if (entry.dir) {
+            queue.push(join(path, entry.name))
+          }
+        }
+      }
+      idle.push(worker)
+      feed()
+    })
+    pool.push(worker)
+    idle.push(worker)
+  }
+  feed()
+  return stop
+}
 
 /** "~" for the home folder, "~/x" inside it, the absolute path otherwise. */
 function labelOf(path: string, home = homedir()) {
@@ -24,22 +90,12 @@ function createLive(path = homedir()): Source {
   const root = resolve(path)
   // Fails here, before the screen opens, when the root can't be read.
   statfsSync(root)
-  let worker: Worker | null = null
+  let stop = () => {}
 
   const start = () => {
-    void worker?.terminate()
+    stop()
     const scan = createScan(null, root)
-    const mine = new Worker(new URL("./scan-worker.ts", import.meta.url), { workerData: { root } })
-    mine.on("message", (batch: Batch) => {
-      // A restart leaves the old walk behind.
-      if (mine !== worker) {
-        return
-      }
-      for (const [folder, entries] of batch) {
-        scan.apply(folder, entries)
-      }
-    })
-    worker = mine
+    stop = crawl(root, scan)
     return scan
   }
 
@@ -60,8 +116,9 @@ function createLive(path = homedir()): Source {
     restart: () => {
       source.scan = start()
     },
+    stop: () => stop(),
   }
   return source
 }
 
-export { createLive, labelOf }
+export { crawl, createLive, labelOf }
