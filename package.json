@@ -1,0 +1,18 @@
+{
+  "name": "disk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "See what is filling your disk, while it scans",
+  "license": "MIT",
+  "bin": { "disk": "./disk.ts" },
+  "scripts": {
+    "dev": "node disk.ts",
+    "build": "scriptc build disk.ts -o build/disk",
+    "test": "node --test test/*.test.ts"
+  },
+  "engines": { "node": ">=24" },
+  "dependencies": { "tui": "0.4.1" },
+  "devDependencies": { "scriptc": "^0.5.1" },
+  "allowScripts": { "scriptc@0.5.2": true }
+}
