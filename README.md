@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/cesarferreira/disk/actions/workflows/rust-tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/cesarferreira/disk/rust-tests.yml?branch=main&amp;logo=github&amp;label=tests"></a>
-    <a href="https://crates.io/crates/disk-cli"><img alt="crates.io" src="https://img.shields.io/crates/v/disk-cli"></a>
+    <a href="https://crates.io/crates/disk-tui"><img alt="crates.io" src="https://img.shields.io/crates/v/disk-tui"></a>
     <a href="https://ratatui.rs"><img alt="Built with Rust" src="https://img.shields.io/badge/built%20with-Rust-black"></a>
     <img alt="Platforms: macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey">
     <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
@@ -25,10 +25,10 @@ curl -fsSL https://raw.githubusercontent.com/cesarferreira/disk/main/install.sh 
 
 This downloads the prebuilt binary for your machine (macOS on Apple silicon, Linux x64 or arm64) from the latest release into `~/.local/bin`. Set `DISK_INSTALL_DIR` to put it elsewhere, or `DISK_VERSION=v0.1.0` to pin a release.
 
-Or install it from [crates.io](https://crates.io/crates/disk-cli) with Cargo. The crate is called `disk-cli` because `disk` was taken; the command is still `disk`:
+Or install it from [crates.io](https://crates.io/crates/disk-tui) with Cargo. The crate is called `disk-tui` because `disk` was taken; the command is still `disk`:
 
 ```bash
-cargo install disk-cli
+cargo install disk-tui
 ```
 
 ### From source
@@ -45,7 +45,7 @@ make install
 
 ### Updating
 
-When a newer release is out, the header says so: `new version 0.3.0 · run disk update`. `disk update` upgrades disk the way it was installed: with `cargo install disk-cli` if it came from crates.io, by replacing the binary with the new release if it came from the installer, a release download or `make install`, and by printing the steps if it was built from a checkout with `cargo install --path`.
+When a newer release is out, the header says so: `new version 0.3.0 · run disk update`. `disk update` upgrades disk the way it was installed: with `cargo install disk-tui` if it came from crates.io, by replacing the binary with the new release if it came from the installer, a release download or `make install`, and by printing the steps if it was built from a checkout with `cargo install --path`.
 
 The check runs in the background with `curl` and caches the answer in `~/.cache/disk`. Once it knows about a newer release, it doesn't ask GitHub again until you update; while you're up to date, it asks at most once a day. Set `DISK_NO_UPDATE_CHECK=1` to turn it off.
 
