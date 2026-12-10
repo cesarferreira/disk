@@ -1,16 +1,13 @@
 .DEFAULT_GOAL := help
 .PHONY: help dev demo build build-release run install install-release uninstall test ci check fmt lint gif release patch minor major clean
 
-# Cargo's output directory: ./target unless CARGO_TARGET_DIR moves it.
-CARGO_TARGET_DIR ?= target
-BIN := $(abspath $(CARGO_TARGET_DIR))/release/disk
 # Where `make install` puts the binary: ~/.local/bin unless PREFIX says otherwise.
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 # The fonts `make gif` draws with: any monospace TTF files.
 GIF_FONT ?= DejaVuSansMono.ttf
 GIF_FONT_BOLD ?= DejaVuSansMono-Bold.ttf
-GIF_TMP := $(CARGO_TARGET_DIR)/disk-gif
+GIF_TMP := $(or $(CARGO_TARGET_DIR),target)/disk-gif
 LEVEL ?= minor
 
 help: ## List the targets
@@ -28,19 +25,17 @@ build: ## Build a debug binary
 build-release: ## Build the release binary
 	cargo build --release
 
-run: build-release ## Pick a disk and scan it with the release binary
-	$(BIN)
+run: ## Pick a disk and scan it with the release binary
+	cargo run --release
 
-install: build-release ## Install the binary to ~/.local/bin (or PREFIX=/usr/local)
-	install -d $(BINDIR)
-	install -m 755 $(BIN) $(BINDIR)/disk
-	@echo "installed $(BINDIR)/disk"
+install: ## Install with Cargo to ~/.local/bin (or PREFIX=/usr/local)
+	cargo install --path . --locked --force --no-track --root "$(PREFIX)"
 
-install-release: ## Install the release binary with cargo install, to ~/.cargo/bin
+install-release: ## Install and register the binary in Cargo's install root
 	CARGO_INCREMENTAL=0 cargo install --path . --locked --force
 
 uninstall: ## Remove the installed binary
-	rm -f $(BINDIR)/disk
+	rm -f "$(BINDIR)/disk"
 
 test: ## Run the tests (needs cargo-nextest)
 	cargo nextest run --no-tests=pass
@@ -58,12 +53,12 @@ lint: ## Check formatting and run clippy
 	cargo fmt -- --check
 	cargo clippy --all-targets -- -D warnings
 
-gif: build-release ## Record public/disk.gif from made-up disks and --demo (needs Pillow and ffmpeg)
-	rm -rf $(GIF_TMP) && mkdir -p $(GIF_TMP)
-	$(BIN) --record $(GIF_TMP)/frames.jsonl
-	GIF_FONT=$(GIF_FONT) GIF_FONT_BOLD=$(GIF_FONT_BOLD) python3 scripts/gif.py $(GIF_TMP)/frames.jsonl $(GIF_TMP)/png
-	ffmpeg -loglevel error -y -framerate 12 -i $(GIF_TMP)/png/f%04d.png -vf "palettegen=max_colors=128:stats_mode=diff" $(GIF_TMP)/palette.png
-	ffmpeg -loglevel error -y -framerate 12 -i $(GIF_TMP)/png/f%04d.png -i $(GIF_TMP)/palette.png -lavfi "paletteuse=dither=none:diff_mode=rectangle" -loop 0 public/disk.gif
+gif: ## Record public/disk.gif from made-up disks and --demo (needs Pillow and ffmpeg)
+	rm -rf "$(GIF_TMP)" && mkdir -p "$(GIF_TMP)"
+	cargo run --release -- --record "$(GIF_TMP)/frames.jsonl"
+	GIF_FONT="$(GIF_FONT)" GIF_FONT_BOLD="$(GIF_FONT_BOLD)" python3 scripts/gif.py "$(GIF_TMP)/frames.jsonl" "$(GIF_TMP)/png"
+	ffmpeg -loglevel error -y -framerate 12 -i "$(GIF_TMP)/png/f%04d.png" -vf "palettegen=max_colors=128:stats_mode=diff" "$(GIF_TMP)/palette.png"
+	ffmpeg -loglevel error -y -framerate 12 -i "$(GIF_TMP)/png/f%04d.png" -i "$(GIF_TMP)/palette.png" -lavfi "paletteuse=dither=none:diff_mode=rectangle" -loop 0 public/disk.gif
 
 release: ## Bump, regenerate CHANGELOG.md, publish to crates.io, tag and push (LEVEL=patch|minor|major; needs cargo-release + git-cliff)
 	cargo release $(LEVEL) --execute --no-confirm

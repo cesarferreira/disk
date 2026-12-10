@@ -41,7 +41,7 @@ cd disk
 make install
 ```
 
-`make install` builds a release binary and copies it to `~/.local/bin/disk`. To install it elsewhere, set `PREFIX`, for example `sudo make install PREFIX=/usr/local`. `make install-release` installs it with `cargo install` instead, into `~/.cargo/bin`.
+`make install` uses your Cargo build configuration and installs `disk` to `~/.local/bin` without adding it to Cargo's installed package list. Set `PREFIX` to choose another installation root, as in `sudo make install PREFIX=/usr/local`. `make install-release` uses Cargo's default install root, usually `~/.cargo`, and registers the package with Cargo.
 
 ### Updating
 
