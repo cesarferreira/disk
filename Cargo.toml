@@ -1,0 +1,32 @@
+[package]
+name = "disk-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "See what is filling your disk, while it scans"
+license = "MIT"
+authors = ["Cesar Ferreira"]
+repository = "https://github.com/cesarferreira/disk"
+readme = "README.md"
+keywords = ["disk", "du", "tui", "storage", "ncdu"]
+categories = ["command-line-utilities", "filesystem"]
+# Only what building it needs: the GIF, CI and scripts stay on GitHub.
+include = ["src/**/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "CHANGELOG.md"]
+
+[[bin]]
+name = "disk"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+libc = "0.2.191"
+ratatui = "0.30.2"
+unicode-width = "0.2.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

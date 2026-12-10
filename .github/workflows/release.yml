@@ -1,38 +1,92 @@
-name: release
+name: Release
 
-# Builds a native binary for each platform and attaches it to the release `make release` creates;
-# install.sh downloads them. Run it by hand to build the binaries as workflow artifacts only.
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: linux-x64 }
-          - { os: ubuntu-24.04-arm, target: linux-arm64 }
-          - { os: macos-latest, target: darwin-arm64 }
-    runs-on: ${{ matrix.os }}
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-26.04
+            asset: linux-x64
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-26.04-arm
+            asset: linux-arm64
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            asset: darwin-arm64
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-      - run: bun test
-      - run: bunx scriptc build disk.ts -o build/disk
-      - run: ./build/disk --help
-      - run: tar -czf disk-${{ matrix.target }}.tar.gz -C build disk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
         with:
-          name: disk-${{ matrix.target }}
-          path: disk-${{ matrix.target }}.tar.gz
-      - if: github.event_name == 'release'
-        run: gh release upload "${{ github.event.release.tag_name }}" disk-${{ matrix.target }}.tar.gz --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package
+        run: |
+          cd target/${{ matrix.target }}/release
+          tar czf ../../../disk-${{ matrix.asset }}.tar.gz disk
+          cd ../../..
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: disk-${{ matrix.asset }}
+          path: disk-${{ matrix.asset }}.*
+
+  release:
+    name: Release
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-26.04
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Generate release notes
+        id: git-cliff
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --latest --strip header
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -la artifacts/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: artifacts/*
+          body: ${{ steps.git-cliff.outputs.content }}
