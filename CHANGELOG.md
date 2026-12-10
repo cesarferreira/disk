@@ -2,15 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
-## [unreleased]
+## [0.2.0] - 2026-12-10
 
 ### 🚀 Features
 
 - Add confirmed deletion for files and folders
+- [**breaking**] Rewrite disk in Rust
 
 ### 🐛 Bug Fixes
 
 - Keep the current scan after deletion
+
+### 📦 Build
+
+- Publish to crates.io as disk-tui
 ## [0.1.0] - 2026-12-09
 
 ### 🚀 Features
