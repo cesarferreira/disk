@@ -1,4 +1,4 @@
-# Draws the frames from scripts/gif-frames.ts as PNGs: block and box glyphs as exact rectangles,
+# Draws the frames from `disk --record` (make gif) as PNGs: block and box glyphs as exact rectangles,
 # everything else with a monospace font (GIF_FONT, GIF_FONT_BOLD). Needs Pillow.
 import json, sys, os
 from PIL import Image, ImageDraw, ImageFont

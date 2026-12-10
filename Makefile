@@ -1,61 +1,81 @@
 .DEFAULT_GOAL := help
-.PHONY: help deps dev demo test build run run-demo install uninstall gif release clean
+.PHONY: help dev demo build build-release run install install-release uninstall test ci check fmt lint gif release patch minor major clean
 
-BIN := build/disk
+# Cargo's output directory: ./target unless CARGO_TARGET_DIR moves it.
+CARGO_TARGET_DIR ?= target
+BIN := $(abspath $(CARGO_TARGET_DIR))/release/disk
 # Where `make install` puts the binary: ~/.local/bin unless PREFIX says otherwise.
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 # The fonts `make gif` draws with: any monospace TTF files.
 GIF_FONT ?= DejaVuSansMono.ttf
 GIF_FONT_BOLD ?= DejaVuSansMono-Bold.ttf
-GIF_TMP := build/gif
+GIF_TMP := $(CARGO_TARGET_DIR)/disk-gif
+LEVEL ?= minor
 
 help: ## List the targets
-	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[1m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  \033[1m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-node_modules: package.json bun.lock
-	bun install
-	@touch node_modules
+dev: ## Pick a disk and scan it (debug build)
+	cargo run
 
-deps: node_modules ## Install dependencies with Bun
+demo: ## Replay the scripted scan (debug build)
+	cargo run -- --demo
 
-dev: node_modules ## Pick a disk and scan it with Bun
-	bun disk.ts
+build: ## Build a debug binary
+	cargo build
 
-demo: node_modules ## Replay the scripted scan with Bun
-	bun disk.ts --demo
+build-release: ## Build the release binary
+	cargo build --release
 
-test: node_modules ## Run the tests
-	bun test
+run: build-release ## Pick a disk and scan it with the release binary
+	$(BIN)
 
-$(BIN): node_modules *.ts
-	bunx scriptc build disk.ts -o $(BIN)
-
-build: $(BIN) ## Build the native binary into build/disk
-
-run: $(BIN) ## Pick a disk and scan it with the native binary
-	./$(BIN)
-
-run-demo: $(BIN) ## Replay the scripted scan with the native binary
-	./$(BIN) --demo
-
-install: $(BIN) ## Install the binary to ~/.local/bin (or PREFIX=/usr/local)
+install: build-release ## Install the binary to ~/.local/bin (or PREFIX=/usr/local)
 	install -d $(BINDIR)
 	install -m 755 $(BIN) $(BINDIR)/disk
 	@echo "installed $(BINDIR)/disk"
 
+install-release: ## Install the release binary with cargo install, to ~/.cargo/bin
+	CARGO_INCREMENTAL=0 cargo install --path . --locked --force
+
 uninstall: ## Remove the installed binary
 	rm -f $(BINDIR)/disk
 
-gif: node_modules ## Record public/disk.gif from --demo (needs Pillow and ffmpeg)
+test: ## Run the tests (needs cargo-nextest)
+	cargo nextest run --no-tests=pass
+
+ci: lint test ## Mirror the CI workflow: fmt check, clippy, tests
+
+check: ## cargo check and clippy
+	cargo check
+	cargo clippy --all-targets -- -D warnings
+
+fmt: ## Format the code
+	cargo fmt
+
+lint: ## Check formatting and run clippy
+	cargo fmt -- --check
+	cargo clippy --all-targets -- -D warnings
+
+gif: build-release ## Record public/disk.gif from made-up disks and --demo (needs Pillow and ffmpeg)
 	rm -rf $(GIF_TMP) && mkdir -p $(GIF_TMP)
-	bun scripts/gif-frames.ts $(GIF_TMP)/frames.jsonl
+	$(BIN) --record $(GIF_TMP)/frames.jsonl
 	GIF_FONT=$(GIF_FONT) GIF_FONT_BOLD=$(GIF_FONT_BOLD) python3 scripts/gif.py $(GIF_TMP)/frames.jsonl $(GIF_TMP)/png
 	ffmpeg -loglevel error -y -framerate 12 -i $(GIF_TMP)/png/f%04d.png -vf "palettegen=max_colors=128:stats_mode=diff" $(GIF_TMP)/palette.png
 	ffmpeg -loglevel error -y -framerate 12 -i $(GIF_TMP)/png/f%04d.png -i $(GIF_TMP)/palette.png -lavfi "paletteuse=dither=none:diff_mode=rectangle" -loop 0 public/disk.gif
 
-release: ## Tag and publish vVERSION; CI attaches the binaries (DRY_RUN=1 to check)
-	./scripts/release.sh $(VERSION)
+release: ## Bump, regenerate CHANGELOG.md, publish to crates.io, tag and push (LEVEL=patch|minor|major; needs cargo-release + git-cliff)
+	cargo release $(LEVEL) --execute --no-confirm
+
+patch: ## Release the next patch version: 0.2.0 -> 0.2.1
+	@$(MAKE) release LEVEL=patch
+
+minor: ## Release the next minor version: 0.2.0 -> 0.3.0
+	@$(MAKE) release LEVEL=minor
+
+major: ## Release the next major version: 0.2.0 -> 1.0.0
+	@$(MAKE) release LEVEL=major
 
 clean: ## Remove the build output
-	rm -rf build
+	cargo clean
