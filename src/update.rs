@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const REPO: &str = "https://github.com/cesarferreira/disk";
-const CRATE: &str = "disk-cli";
+const CRATE: &str = "disk-tui";
 // How long "no newer release" is trusted before asking GitHub again, in seconds.
 const DAY: u64 = 24 * 60 * 60;
 
@@ -148,7 +148,7 @@ pub fn spawn_check() -> Option<Receiver<String>> {
 /// How disk got onto this machine, which decides how it updates.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Install {
-    /// `cargo install disk-cli`, from crates.io.
+    /// `cargo install disk-tui`, from crates.io.
     Crates,
     /// `cargo install --path` (or `make install-release`) from a checkout.
     Source(PathBuf),
@@ -156,8 +156,8 @@ pub enum Install {
     Binary(PathBuf),
 }
 
-/// Where Cargo says the installed `disk-cli` came from, from `.crates2.json`'s keys, which look
-/// like `"disk-cli 0.3.0 (registry+https://…)"` or `"disk-cli 0.3.0 (path+file:///…)"`.
+/// Where Cargo says the installed `disk-tui` came from, from `.crates2.json`'s keys, which look
+/// like `"disk-tui 0.3.0 (registry+https://…)"` or `"disk-tui 0.3.0 (path+file:///…)"`.
 fn cargo_source(crates2: &str) -> Option<&str> {
     let start = crates2.find(&format!("\"{CRATE} "))? + 1;
     let key = &crates2[start..start + crates2[start..].find('"')?];
@@ -340,9 +340,9 @@ mod tests {
     fn the_install_method_comes_from_where_disk_lives() {
         let cargo = Path::new("/home/me/.cargo");
         let exe = Path::new("/home/me/.cargo/bin/disk");
-        let registry = r#"{"installs":{"other 1.0.0 (registry+x)":{},"disk-cli 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)":{"bins":["disk"]}}}"#;
+        let registry = r#"{"installs":{"other 1.0.0 (registry+x)":{},"disk-tui 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)":{"bins":["disk"]}}}"#;
         let path =
-            r#"{"installs":{"disk-cli 0.3.0 (path+file:///home/me/code/disk)":{"bins":["disk"]}}}"#;
+            r#"{"installs":{"disk-tui 0.3.0 (path+file:///home/me/code/disk)":{"bins":["disk"]}}}"#;
         assert_eq!(install_of(exe, cargo, Some(registry)), Install::Crates);
         assert_eq!(
             install_of(exe, cargo, Some(path)),

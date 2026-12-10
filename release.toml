@@ -1,6 +1,6 @@
 sign-commit = false
 sign-tag = false
-# Publishes disk-cli to crates.io with your `cargo login` token, before tagging.
+# Publishes disk-tui to crates.io with your `cargo login` token, before tagging.
 publish = true
 push = true
 tag-name = "v{{version}}"
