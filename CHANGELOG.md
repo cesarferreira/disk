@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1] - 2026-12-11
+
+### 🚀 Features
+
+- Make install use the release recipe
+
+### 🐛 Bug Fixes
+
+- Let Cargo locate and install the disk binary
 ## [0.2.0] - 2026-12-10
 
 ### 🚀 Features
