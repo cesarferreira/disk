@@ -41,11 +41,11 @@ cd disk
 make install
 ```
 
-`make install` uses your Cargo build configuration and installs `disk` to `~/.local/bin` without adding it to Cargo's installed package list. Set `PREFIX` to choose another installation root, as in `sudo make install PREFIX=/usr/local`. `make install-release` uses Cargo's default install root, usually `~/.cargo`, and registers the package with Cargo.
+`make install` installs and registers the release binary with Cargo. Cargo defaults to `~/.cargo/bin`. Remove it with `cargo uninstall disk-tui`. `make uninstall` is available for binaries installed by the older Makefile into `~/.local/bin` or a custom `PREFIX`.
 
 ### Updating
 
-When a newer release is out, the header says so: `new version 0.3.0 · run disk update`. `disk update` upgrades disk the way it was installed: with `cargo install disk-tui` if it came from crates.io, by replacing the binary with the new release if it came from the installer, a release download or `make install`, and by printing the steps if it was built from a checkout with `cargo install --path`.
+When a newer release is out, the header says so: `new version 0.3.0 · run disk update`. `disk update` upgrades disk the way it was installed: with `cargo install disk-tui` if it came from crates.io, by replacing the binary if it came from the installer or a release download, and by printing the steps if it was built from a checkout with `make install` or `cargo install --path`.
 
 The check runs in the background with `curl` and caches the answer in `~/.cache/disk`. Once it knows about a newer release, it doesn't ask GitHub again until you update; while you're up to date, it asks at most once a day. Set `DISK_NO_UPDATE_CHECK=1` to turn it off.
 

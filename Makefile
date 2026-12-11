@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
-.PHONY: help dev demo build build-release run install install-release uninstall test ci check fmt lint gif release patch minor major clean
+.PHONY: help dev demo build build-release run install uninstall test ci check fmt lint gif release patch minor major clean
 
-# Where `make install` puts the binary: ~/.local/bin unless PREFIX says otherwise.
+# Prefix for uninstalling binaries installed by older versions of this Makefile.
 PREFIX ?= $(HOME)/.local
 BINDIR := $(PREFIX)/bin
 # The fonts `make gif` draws with: any monospace TTF files.
@@ -28,13 +28,10 @@ build-release: ## Build the release binary
 run: ## Pick a disk and scan it with the release binary
 	cargo run --release
 
-install: ## Install with Cargo to ~/.local/bin (or PREFIX=/usr/local)
-	cargo install --path . --locked --force --no-track --root "$(PREFIX)"
-
-install-release: ## Install and register the binary in Cargo's install root
+install: ## Install and register the binary in Cargo's install root
 	CARGO_INCREMENTAL=0 cargo install --path . --locked --force
 
-uninstall: ## Remove the installed binary
+uninstall: ## Remove a legacy install from PREFIX/bin
 	rm -f "$(BINDIR)/disk"
 
 test: ## Run the tests (needs cargo-nextest)
