@@ -114,6 +114,7 @@ pub struct Dashboard {
     // Until a key moves the selection, it stays on the largest folder while the scan reorders them.
     chose: bool,
     order: Vec<Row>,
+    ranked: Option<(Id, i32, u64, bool)>,
     files: Vec<FileInfo>,
     file_focus: bool,
     selected_file: String,
@@ -393,6 +394,7 @@ impl Dashboard {
             selected: String::new(),
             chose: false,
             order: Vec::new(),
+            ranked: None,
             files: Vec::new(),
             file_focus: false,
             selected_file: String::new(),
@@ -447,6 +449,7 @@ impl Dashboard {
         self.selected.clear();
         self.chose = false;
         self.order.clear();
+        self.ranked = None;
         self.files.clear();
         self.file_focus = false;
         self.selected_file.clear();
@@ -1389,6 +1392,7 @@ impl Dashboard {
             Err(TryRecvError::Disconnected) => Err("The deletion stopped unexpectedly.".into()),
         };
         self.deleting = None;
+        self.ranked = None;
         let pending = self.pending.take();
         self.can_confirm = false;
         match result {
@@ -1432,6 +1436,12 @@ impl Dashboard {
             .refresh()
             .map(|_| self.source.scan().rel_of(self.current()));
         self.source.tick(time);
+        if cached_path.is_none() && self.source.refresh().is_some() && self.took_seconds >= 0.0 {
+            self.started = now;
+            self.started_wall = wall_ms();
+            self.took_seconds = -1.0;
+            self.progress.set(0.0);
+        }
         if let Some(path) = cached_path
             && self.source.refresh().is_none()
         {
@@ -1450,6 +1460,7 @@ impl Dashboard {
                 self.trail.push(id);
             }
             self.order.clear();
+            self.ranked = None;
             self.files.clear();
         }
         if self.source.refresh().is_none() && self.source.scan().done && self.took_seconds < 0.0 {
@@ -1507,7 +1518,18 @@ impl Dashboard {
                 .map(|file| file.path.clone())
                 .unwrap_or_default();
         }
-        self.order = self.rank(folder, (inside - bottom).max(1));
+        // Listing count changes on every apply. Deletions and restarts invalidate explicitly.
+        let room = (inside - bottom).max(1);
+        let key = (
+            folder,
+            room,
+            self.source.scan().lists,
+            self.source.refresh().is_some(),
+        );
+        if self.ranked != Some(key) {
+            self.order = self.rank(folder, room);
+            self.ranked = Some(key);
+        }
         if !self.chose || !self.order.iter().any(|row| row.key == self.selected) {
             self.selected = self
                 .order
@@ -1543,7 +1565,7 @@ impl Dashboard {
         } else {
             self.draw_folders(&mut canvas, panels, folder, bottom, now);
         }
-        self.draw_footer(&mut canvas, footer, time);
+        self.draw_footer(&mut canvas, footer, (now - self.started) / 1000.0);
     }
 
     fn open(&mut self) -> bool {
@@ -1832,6 +1854,59 @@ mod tests {
                 None => false,
             })
         })
+    }
+
+    #[test]
+    fn rankings_survive_idle_frames_but_not_resize_or_restart() {
+        let mut app = TestApp::new(demo(), 130, 36);
+        app.run(9000.0);
+        let key = app.dashboard.ranked.unwrap();
+        let rows = app.dashboard.order.as_ptr();
+        app.draw();
+        assert_eq!(app.dashboard.order.as_ptr(), rows);
+        app.buffer = Buffer::empty(Area::new(0, 0, 130, 23));
+        app.draw();
+        assert_ne!(app.dashboard.ranked.unwrap().1, key.1);
+        app.dashboard.restart();
+        assert!(app.dashboard.ranked.is_none());
+    }
+
+    #[test]
+    #[ignore = "run with make bench"]
+    fn bench_wide_dashboard() {
+        use crate::scan::{Entry, Scan};
+        let mut dashboard = demo();
+        let scan = dashboard.source.scan_mut();
+        *scan = Scan::new("/root", false);
+        let folders: Vec<_> = (0..100_000)
+            .map(|i| Entry::dir(&format!("d{i}"), 0.0))
+            .collect();
+        scan.apply("/root", &folders);
+        for (i, folder) in folders.iter().enumerate() {
+            let bytes = (i * 7919 % 100003 + 1) as f64 * 4096.0;
+            scan.apply(
+                &format!("/root/{}", folder.name),
+                &[Entry::file("f", bytes, 0.0)],
+            );
+        }
+        assert!(scan.done);
+        let mut app = TestApp::new(dashboard, 130, 36);
+        app.draw();
+        for reuse in [false, true] {
+            let start = std::time::Instant::now();
+            for _ in 0..30 {
+                if !reuse {
+                    app.dashboard.ranked = None;
+                }
+                app.now += 33.0;
+                app.draw();
+                std::hint::black_box(&app.buffer);
+            }
+            println!(
+                "100k folders, reuse={reuse}: {:?}/frame",
+                start.elapsed() / 30
+            );
+        }
     }
 
     #[test]

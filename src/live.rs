@@ -2,20 +2,22 @@
 // find to the scan, so the screen keeps drawing however slow the disk is.
 //
 // On a network filesystem such as NFS every stat is a round trip of about a millisecond, so one
-// thread at a time crawls. Each worker lists its folders one stat at a time, and the pool keeps
-// WORKERS of them going at once.
+// thread at a time crawls. The same pool shares both folders and slow batches of metadata.
 
 use crate::disks;
 use crate::scan::cache::{self, Preview};
-use crate::scan::{Entry, Scan, join};
+use crate::scan::{Entry, Id, Scan, join};
 use crate::source::{DiskSpace, Source, wall_ms};
+use crate::watch::Watch;
 use anyhow::{Context, Result, anyhow, bail};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,100 +30,113 @@ const BUDGET: Duration = Duration::from_millis(12);
 /// A folder's listing: its path and what's in it.
 pub type Listing = (String, Vec<Entry>);
 
-#[derive(Default)]
-struct Work {
-    // Folders to list, deepest found last: workers take from the end.
-    paths: Vec<String>,
-    busy: usize,
-    stopped: bool,
+struct Replay {
+    previous: Arc<Scan>,
+    folders: HashMap<String, Id>,
 }
 
-struct Shared {
-    work: Mutex<Work>,
-    ready: Condvar,
+struct Walker {
+    replay: Option<Replay>,
+    watch: Option<Arc<Watch>>,
+    incomplete: Arc<AtomicBool>,
+    device: u64,
+    stopped: Arc<AtomicBool>,
+    sender: mpsc::SyncSender<Listing>,
 }
 
 /// A walk of a folder by a pool of threads. Dropping it stops the walk.
 pub struct Crawl {
-    shared: Arc<Shared>,
+    incomplete: Arc<AtomicBool>,
+    stopped: Arc<AtomicBool>,
     pub listings: Receiver<Listing>,
 }
 
 impl Crawl {
-    /// Walks `root` with `workers` threads, which send each folder's listing as they go. A folder's
-    /// listing is always sent before the listings of the folders inside it.
+    #[cfg(test)]
     pub fn start(root: &str, workers: usize) -> Result<Self> {
+        Self::begin(root, workers, None, None)
+    }
+
+    fn begin(
+        root: &str,
+        workers: usize,
+        watch: Option<Arc<Watch>>,
+        reuse: Option<(Arc<Scan>, HashSet<String>)>,
+    ) -> Result<Self> {
         let device = fs::symlink_metadata(root)
             .with_context(|| format!("can't read {root}"))?
             .dev();
-        let shared = Arc::new(Shared {
-            work: Mutex::new(Work {
-                paths: vec![root.to_string()],
-                ..Work::default()
-            }),
-            ready: Condvar::new(),
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .context("couldn't start the scan's threads")?;
+        // Replaying snapshots can outpace the 12 ms/frame consumer, especially in a prompt.
+        let (sender, listings) = mpsc::sync_channel(256);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let incomplete = Arc::new(AtomicBool::new(false));
+        let mut walker = Walker {
+            device,
+            stopped: stopped.clone(),
+            sender,
+            watch,
+            incomplete: incomplete.clone(),
+            replay: None,
+        };
+        let path = root.to_owned();
+        pool.spawn(move || {
+            walker.replay = reuse.map(|(previous, dirty)| Replay {
+                folders: previous.reusable(&dirty),
+                previous,
+            });
+            Arc::new(walker).visit(path);
         });
-        let (sender, listings) = mpsc::channel();
-        for _ in 0..workers {
-            let shared = Arc::clone(&shared);
-            let sender = sender.clone();
-            thread::Builder::new()
-                .stack_size(256 * 1024)
-                .spawn(move || work(&shared, &sender, device))
-                .context("couldn't start the scan's threads")?;
-        }
-        Ok(Self { shared, listings })
-    }
-
-    pub fn stop(&self) {
-        let mut work = self.shared.work.lock().unwrap_or_else(|e| e.into_inner());
-        work.stopped = true;
-        work.paths.clear();
-        self.shared.ready.notify_all();
+        Ok(Self {
+            stopped,
+            listings,
+            incomplete,
+        })
     }
 }
 
 impl Drop for Crawl {
     fn drop(&mut self) {
-        self.stop();
+        self.stopped.store(true, Ordering::Relaxed);
     }
 }
 
-fn work(shared: &Shared, sender: &mpsc::Sender<Listing>, device: u64) {
-    loop {
-        let path = {
-            let mut work = shared.work.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                if work.stopped {
-                    return;
-                }
-                if let Some(path) = work.paths.pop() {
-                    work.busy += 1;
-                    break path;
-                }
-                if work.busy == 0 {
-                    // Nothing left to list and nobody listing: the walk is over.
-                    shared.ready.notify_all();
-                    return;
-                }
-                work = shared.ready.wait(work).unwrap_or_else(|e| e.into_inner());
+impl Walker {
+    fn visit(self: Arc<Self>, path: String) {
+        if self.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        let cached = self
+            .replay
+            .as_ref()
+            .and_then(|old| old.folders.get(&path).map(|&id| old.previous.replay(id)));
+        let entries = cached.unwrap_or_else(|| {
+            if !self.incomplete.load(Ordering::Relaxed)
+                && self.watch.as_ref().is_some_and(|w| !w.add(&path))
+            {
+                self.incomplete.store(true, Ordering::Relaxed);
             }
-        };
-        // A folder it can't read lists empty.
-        let entries = crate::walk::list(&path, device).unwrap_or_default();
-        let folders: Vec<String> = entries
+            crate::walk::list(&path, self.device, &self.stopped).unwrap_or_default()
+        });
+        let folders: Vec<_> = entries
             .iter()
             .filter(|entry| entry.dir)
             .map(|entry| join(&path, &entry.name))
             .collect();
-        let gone = sender.send((path, entries)).is_err();
-        let mut work = shared.work.lock().unwrap_or_else(|e| e.into_inner());
-        work.busy -= 1;
-        if gone {
-            work.stopped = true;
+        // Send the parent first so apply() knows every child before its listing arrives.
+        if self.sender.send((path, entries)).is_err() {
+            return;
         }
-        work.paths.extend(folders);
-        shared.ready.notify_all();
+        for folder in folders {
+            if self.stopped.load(Ordering::Relaxed) {
+                break;
+            }
+            let walker = self.clone();
+            rayon::spawn(move || walker.visit(folder));
+        }
     }
 }
 
@@ -182,8 +197,11 @@ pub struct Live {
     scan: Scan,
     crawl: Option<Crawl>,
     cache: Option<PathBuf>,
+    detached: bool,
     loading: Option<(Receiver<Option<Scan>>, Instant)>,
-    preview: Option<Scan>,
+    preview: Option<Arc<Scan>>,
+    watch: Option<Arc<Watch>>,
+    last_check: Instant,
     saving: Option<thread::JoinHandle<()>>,
 }
 
@@ -197,14 +215,18 @@ impl Live {
 
     pub(crate) fn with_cache(root: String, cache: Option<PathBuf>) -> Result<Self> {
         disks::space(&root).with_context(|| format!("can't read {root}"))?;
-        let crawl = Crawl::start(&root, WORKERS)?;
+        let watch = Watch::new(&root);
+        let crawl = Crawl::begin(&root, WORKERS, watch.clone(), None)?;
         let mut live = Self {
             label: label_of(&root, &home()),
             scan: Scan::new(&root, false),
             crawl: Some(crawl),
             cache,
+            detached: false,
             loading: None,
             preview: None,
+            watch,
+            last_check: Instant::now(),
             saving: None,
             root,
         };
@@ -217,6 +239,35 @@ impl Live {
             live.loading = Some((rx, Instant::now()));
         }
         Ok(live)
+    }
+
+    fn check_changes(&mut self) {
+        let Some(watch) = &self.watch else { return };
+        self.last_check = Instant::now();
+        let dirty = watch.changes(self.cache.as_deref());
+        if dirty.as_ref().is_some_and(HashSet::is_empty) {
+            return;
+        }
+        if dirty.is_none() {
+            // The event stream has a gap. Start watching again before walking from scratch.
+            self.watch = Watch::new(&self.root);
+        }
+        let previous = Arc::new(std::mem::replace(
+            &mut self.scan,
+            Scan::new(&self.root, false),
+        ));
+        let reuse = dirty.map(|paths| (previous.clone(), paths));
+        match Crawl::begin(&self.root, WORKERS, self.watch.clone(), reuse) {
+            Ok(crawl) => {
+                self.detached = false;
+                self.preview = Some(previous);
+                self.crawl = Some(crawl);
+            }
+            Err(_) => {
+                self.scan = Arc::into_inner(previous).expect("walk never started");
+                self.watch = None;
+            }
+        }
     }
 
     fn finish_save(&mut self) {
@@ -242,7 +293,7 @@ impl Source for Live {
     }
 
     fn scan(&self) -> &Scan {
-        self.preview.as_ref().unwrap_or(&self.scan)
+        self.preview.as_deref().unwrap_or(&self.scan)
     }
 
     fn refresh(&self) -> Option<&Scan> {
@@ -252,7 +303,8 @@ impl Source for Live {
     fn scan_mut(&mut self) -> &mut Scan {
         // Deletions detach folders from the arena. Never resurrect them from a preview.
         self.finish_save();
-        if let Some(path) = self.cache.take() {
+        self.detached = true;
+        if let Some(path) = &self.cache {
             let _ = fs::remove_file(path);
         }
         &mut self.scan
@@ -270,11 +322,22 @@ impl Source for Live {
     }
 
     fn tick(&mut self, _time: f64) {
+        if self.crawl.is_none()
+            && self.scan.done
+            && self.last_check.elapsed() >= Duration::from_secs(2)
+            && self
+                .saving
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished)
+        {
+            self.check_changes();
+            return;
+        }
         // Workers are already walking. Don't let a slow cache hold back live results.
         if let Some((rx, started)) = &self.loading {
             match rx.try_recv() {
                 Err(TryRecvError::Empty) if started.elapsed() < Duration::from_secs(1) => return,
-                Ok(preview) if !self.scan.done => self.preview = preview,
+                Ok(preview) if !self.scan.done => self.preview = preview.map(Arc::new),
                 _ => {}
             }
             self.loading = None;
@@ -282,9 +345,13 @@ impl Source for Live {
         if let Some(crawl) = &self.crawl {
             drain(&crawl.listings, &mut self.scan, BUDGET);
             if self.scan.done {
+                if crawl.incomplete.load(Ordering::Relaxed) {
+                    self.watch = None;
+                }
+                self.last_check = Instant::now();
                 self.crawl = None;
                 self.preview = None;
-                if let Some(path) = self.cache.clone() {
+                if let Some(path) = self.cache.clone().filter(|_| !self.detached) {
                     let preview = Preview::new(&self.scan);
                     self.saving = thread::Builder::new()
                         .spawn(move || {
@@ -300,11 +367,12 @@ impl Source for Live {
         self.finish_save();
         self.loading = None;
         self.preview = None;
-        self.cache = cache::path(&self.root);
+        self.detached = false;
         self.crawl = None;
         self.scan = Scan::new(&self.root, false);
         // A root that can't be listed any more scans as empty.
-        self.crawl = Crawl::start(&self.root, WORKERS).ok();
+        self.watch = Watch::new(&self.root);
+        self.crawl = Crawl::begin(&self.root, WORKERS, self.watch.clone(), None).ok();
         if self.crawl.is_none() {
             self.scan.apply(&self.root, &[]);
         }
@@ -312,6 +380,7 @@ impl Source for Live {
 
     fn stop(&mut self) {
         self.crawl = None;
+        self.watch = None;
     }
 }
 
@@ -570,6 +639,115 @@ mod tests {
         fs::write(&path, b"broken").unwrap();
         assert!(Preview::load(&path, &root).is_none());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn finish(source: &mut Live) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !source.scan.done {
+            assert!(Instant::now() < deadline, "scan timed out");
+            source.tick(0.0);
+            thread::sleep(Duration::from_millis(2));
+        }
+        source.finish_save();
+    }
+
+    #[test]
+    fn incremental_scan_reads_changed_folders_and_replays_clean_ones() {
+        let root = temp("incremental");
+        for name in ["changed", "clean"] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("file"), "x").unwrap();
+        }
+        let old = Arc::new(scan_of(&root, 4));
+        // A deliberately unreported change proves the clean listing isn't read again.
+        fs::remove_file(root.join("clean/file")).unwrap();
+        fs::write(root.join("changed/file"), vec![7; 65536]).unwrap();
+        fs::create_dir(root.join("changed/new")).unwrap();
+        fs::write(root.join("changed/new/extra"), "x").unwrap();
+        let root = root.to_string_lossy();
+        let dirty = HashSet::from([join(&root, "changed")]);
+        let crawl = Crawl::begin(&root, 4, None, Some((old, dirty))).unwrap();
+        let mut fresh = Scan::new(&root, false);
+        for (path, entries) in &crawl.listings {
+            assert!(fresh.apply(&path, &entries));
+        }
+        assert!(fresh.done);
+        assert_eq!(fresh.files, 3);
+        assert_eq!(fresh.largest()[0].path, join(&root, "changed/file"));
+        assert!(fresh.largest()[0].bytes >= 65536.0);
+        fs::remove_dir_all(root.as_ref()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "run with make bench"]
+    fn bench_incremental_refresh() {
+        let root = temp("bench-refresh");
+        for i in 0..256 {
+            let dir = root.join(i.to_string());
+            fs::create_dir(&dir).unwrap();
+            for j in 0..100 {
+                fs::File::create(dir.join(format!("{j}.rs"))).unwrap();
+            }
+        }
+        let old = Arc::new(scan_of(&root, WORKERS));
+        fs::write(root.join("0/new"), "new").unwrap();
+        let path = root.to_string_lossy();
+        for incremental in [false, true] {
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                let reuse = incremental.then(|| (old.clone(), HashSet::from([join(&path, "0")])));
+                let start = Instant::now();
+                let mut scan = Scan::new(&path, false);
+                let crawl = Crawl::begin(&path, WORKERS, None, reuse).unwrap();
+                for (path, entries) in &crawl.listings {
+                    scan.apply(&path, &entries);
+                }
+                times.push(start.elapsed());
+                assert!(scan.done && scan.files == 25601);
+            }
+            times.sort();
+            println!(
+                "256 folders, 1 dirty, incremental={incremental}: {:?} median",
+                times[2]
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn watcher_detects_in_place_writes_and_ignores_preview_saves() {
+        let root = temp("watch");
+        let file = root.join("file");
+        fs::write(&file, "x").unwrap();
+        let mut live = Live::with_cache(
+            root.to_string_lossy().into_owned(),
+            Some(root.join("cache")),
+        )
+        .unwrap();
+        finish(&mut live);
+        if live.watch.is_none() {
+            // Network mounts and hosts without filesystem notifications use explicit rescans.
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        live.check_changes();
+        assert!(live.crawl.is_none());
+        fs::write(&file, vec![1; 65536]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while live.crawl.is_none() {
+            assert!(Instant::now() < deadline, "write was not observed");
+            thread::sleep(Duration::from_millis(20));
+            live.check_changes();
+        }
+        assert!(!live.live());
+        finish(&mut live);
+        assert!(live.live());
+        assert!(live.scan.root().bytes >= 65536.0);
+        live.check_changes();
+        assert!(live.crawl.is_none());
+        live.stop();
+        assert!(live.watch.is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

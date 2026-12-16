@@ -77,7 +77,7 @@ disk update          # update to the latest release
 | `tab` | Switch between folders and the largest files |
 | `d` | Permanently delete the selected file or folder, including any contents. Press `y` to confirm or `n` / `esc` to cancel |
 | `esc` (`←`, `h`, `backspace`) | Go back up, and from the top of a scan back to the disks |
-| `r` | Restart the scan |
+| `r` | Force a full scan without reusing cached listings |
 | `q` | Quit |
 
 Successful deletions update the current scan in place and keep the current folder open. A filesystem error during folder removal triggers a rescan because some contents may already have been removed. Deletion is available in live scans only.
@@ -87,7 +87,7 @@ Successful deletions update the current scan in place and keep the current folde
 - **Size** is the space a file takes on disk (`blocks × 512`), like `du`, so sparse files such as `Docker.raw` count for what they hold. Sizes use base 1000, like Finder.
 - It stays on the scanned folder's filesystem, skips symbolic links, and counts hard-linked files once.
 - Folders it can't read count as empty.
-- The walk runs on 32 threads, so a slow disk never freezes the screen, and a network filesystem such as NFS, where every file is a round trip, is walked 32 files at a time.
+- A pool of 32 workers shares folders. If the first few file metadata reads are slow, workers also share batches within the same folder. Fast local reads stay sequential within each folder.
 - **Free** is the space available on the volume the folder lives on.
 
 ## Reclaimable
@@ -124,6 +124,7 @@ Files are sorted by extension first, then by the folder they're in:
 make dev        # pick a disk and scan it (debug build)
 make demo       # replay the demo (debug build)
 make test       # run the tests (needs cargo-nextest)
+make bench      # release benchmarks: redraw, aggregation, refresh and simulated 1 ms metadata reads
 make ci         # what CI runs: fmt check, clippy, tests
 make build-release   # build the release binary
 make gif        # record public/disk.gif from made-up disks and --demo (needs Pillow and ffmpeg)
@@ -146,6 +147,8 @@ The demo lives in `src/demo.rs` and the real filesystem in `src/live.rs`; both i
 **Some folders show as empty on macOS.** Folders such as `~/Library/Mail` are protected by privacy settings. Give your terminal Full Disk Access in System Settings → Privacy & Security, then press `r`.
 
 **Repeat scans.** When you reopen a folder or disk, `disk` shows the last completed scan as `CACHED` while it refreshes in the background. You can browse immediately, but deletion waits for fresh results. Press `r` to start over without the preview. Folder names, totals and the largest file paths and sizes are stored in `~/.cache/disk/scan-v1-*` (or under `$XDG_CACHE_HOME/disk`). Remove these files to clear the previews.
+
+**Live changes.** On supported local filesystems, disk checks for changes every two seconds after a scan finishes (inotify on Linux, FSEvents on macOS). It rereads changed and new folders, checks folders containing hard links again, and rebuilds totals from the other folders’ in-memory listings. If events are lost, disk walks the tree again. If watching is unavailable, including on network mounts or when watch limits are reached, use `r` for a full scan. Nothing runs after you quit: reopening always validates the whole tree behind the preview, since editing an existing file may not change its folder’s timestamp.
 
 **The first scan is slow.** A cold filesystem cache makes every `lstat` hit the disk. The screen stays responsive, and scans after that are much faster.
 

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help dev demo build build-release run install uninstall test ci check fmt lint gif release patch minor major clean
+.PHONY: help dev demo build build-release run install uninstall test bench ci check fmt lint gif release patch minor major clean
 
 # Prefix for uninstalling binaries installed by older versions of this Makefile.
 PREFIX ?= $(HOME)/.local
@@ -36,6 +36,9 @@ uninstall: ## Remove a legacy install from PREFIX/bin
 
 test: ## Run the tests (needs cargo-nextest)
 	cargo nextest run --no-tests=pass
+
+bench: ## Benchmark redraws, deep totals and simulated high-latency metadata
+	cargo test --release --locked bench_ -- --ignored --nocapture --test-threads=1
 
 ci: lint test ## Mirror the CI workflow: fmt check, clippy, tests
 

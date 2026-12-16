@@ -9,6 +9,7 @@ mod scan;
 mod source;
 mod update;
 mod walk;
+mod watch;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -28,11 +29,12 @@ const FPS: u64 = 30;
     long_about = "See what is filling your disk, while it scans.\n\n\
                   Without a path, opens on your disks: pick one to scan. With a path, scans it.\n\
                   Last scan results are read-only while disk refreshes them in the background.\n\
+                  On supported local disks, changes refresh automatically while disk is open.\n\
                   Shows folders by size, the largest files, and what could be deleted because\n\
                   it rebuilds on its own.",
     after_help = "Keys: ↑/↓ or k/j select, enter opens a folder, tab switches between folders and\n      \
                   files, d permanently deletes the selected item after confirmation (y),\n      \
-                  esc goes back, r restarts the scan, q quits.",
+                  esc goes back, r forces a full rescan, q quits.",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {

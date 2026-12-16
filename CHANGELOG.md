@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
 ### 🚀 Features
 
 - Browse the last completed scan while disk refreshes it in the background.
+- Refresh changed folders automatically on supported local disks while disk is open.
+
+### ⚡ Performance
+
+- Reuse unchanged folder rankings, batch size totals and share slow file metadata reads across workers.
 
 ## [0.2.1] - 2026-12-11
 

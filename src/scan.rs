@@ -383,6 +383,38 @@ impl Scan {
         }
     }
 
+    // Keep the deletion snapshots in memory only. Hard links can change through another
+    // name, so always re-read those directories when replaying unchanged listings.
+    pub fn reusable(&self, dirty: &HashSet<String>) -> HashMap<String, Id> {
+        let mut ids = HashMap::new();
+        let mut pending = vec![ROOT];
+        while let Some(id) = pending.pop() {
+            let folder = &self.folders[id];
+            pending.extend(&folder.children);
+            if !dirty.contains(&folder.path) && !self.folder_links.contains_key(&id) {
+                ids.insert(folder.path.clone(), id);
+            }
+        }
+        ids
+    }
+
+    pub fn replay(&self, id: Id) -> Vec<Entry> {
+        let mut entries: Vec<_> = self.folders[id]
+            .children
+            .iter()
+            .map(|&child| Entry::dir(&self.folders[child].name, 0.0))
+            .collect();
+        if let Some(files) = self.snapshots.get(&id) {
+            entries.reserve(files.count());
+            for (index, stats) in files.stats.as_chunks::<2>().0.iter().enumerate() {
+                if stats[0] >= 0.0 {
+                    entries.push(Entry::file(files.name(index), stats[0], stats[1]));
+                }
+            }
+        }
+        entries
+    }
+
     /// Adds a pending folder's listing, returning false if it was already listed or removed.
     pub fn apply(&mut self, path: &str, entries: &[Entry]) -> bool {
         let Some(&id) = self.waiting.get(path) else {
@@ -602,6 +634,7 @@ impl Scan {
         let mut stats: Vec<f64> = Vec::new();
         let mut max_bytes: f64 = 0.0;
         let mut linked: Vec<FileInfo> = Vec::new();
+        let mut totals = [(0.0, 0i64); KINDS.len()];
         for entry in entries {
             if entry.dir {
                 let rel = if parent_rel.is_empty() {
@@ -651,7 +684,9 @@ impl Scan {
                 continue;
             }
             let count = entry.count.max(1);
-            self.add_totals(id, entry.bytes, count as i64, kind_of(&entry.name, tag));
+            let total = &mut totals[kind_of(&entry.name, tag)];
+            total.0 += entry.bytes;
+            total.1 += count as i64;
             if count == 1 {
                 let index = offsets.len() - 1;
                 names.push_str(&entry.name);
@@ -673,6 +708,12 @@ impl Scan {
                 } else {
                     self.omitted = true;
                 }
+            }
+        }
+        // Walk the ancestors once per kind, not once per regular file.
+        for (kind, (bytes, count)) in totals.into_iter().enumerate() {
+            if count > 0 {
+                self.add_totals(id, bytes, count, kind);
             }
         }
         if !stats.is_empty() {
@@ -925,6 +966,63 @@ mod tests {
         );
         assert_eq!(reclaim_of("site/target", "target", false), None);
         assert_eq!(reclaim_of("Documents/Caches", "Caches", false), None);
+    }
+
+    #[test]
+    fn replay_skips_deleted_entries_dirty_paths_and_hard_links() {
+        let mut scan = Scan::new("/r", false);
+        scan.apply(
+            "/r",
+            &[
+                dir("links"),
+                dir("dirty"),
+                dir("gone"),
+                file("zero", 0.0),
+                file("old", 200.0),
+            ],
+        );
+        scan.apply(
+            "/r/links",
+            &[Entry {
+                link: Some((1, 2)),
+                ..file("link", 20.0)
+            }],
+        );
+        scan.apply("/r/dirty", &[]);
+        scan.apply("/r/gone", &[]);
+        scan.remove_folder(child(&scan, "gone"));
+        let old = scan.largest()[0].clone();
+        scan.remove_file(&old);
+        let ids = scan.reusable(&HashSet::from(["/r/dirty".into()]));
+        assert_eq!(ids, HashMap::from([("/r".to_owned(), ROOT)]));
+        let names: Vec<_> = scan
+            .replay(ROOT)
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["dirty", "links", "zero"]);
+    }
+
+    #[test]
+    #[ignore = "run with make bench"]
+    fn bench_deep_totals() {
+        let files: Vec<_> = (0..100_000)
+            .map(|i| file(&format!("file{i}.rs"), 4096.0))
+            .collect();
+        for depth in [5, 30, 100, 300] {
+            let mut scan = Scan::new("/r", false);
+            let mut path = String::from("/r");
+            for _ in 0..depth {
+                scan.apply(&path, &[dir("a")]);
+                path.push_str("/a");
+            }
+            let start = std::time::Instant::now();
+            scan.apply(&path, &files);
+            println!("100k files, depth={depth}: {:?}", start.elapsed());
+            assert_eq!(scan.root().bytes, 409600000.0);
+            assert_eq!(scan.root().files, 100000);
+            assert_eq!(scan.root().kinds[kind("code + deps")], scan.root().bytes);
+        }
     }
 
     #[test]
