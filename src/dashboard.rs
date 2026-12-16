@@ -1664,7 +1664,11 @@ impl Dashboard {
             (None, None) => return false,
         };
         let directory = matches!(target, Target::Folder(_));
-        match Deletion::prepare(&scan.root().path, &path, directory) {
+        let expected_stamp = self.source.refresh().map(|_| match &target {
+            Target::Folder(id) => scan.folder(*id).stamp,
+            Target::File(file) => file.stamp,
+        });
+        match Deletion::prepare(&scan.root().path, &path, directory, expected_stamp) {
             Ok(deletion) => {
                 self.pending = Some(Pending {
                     path,

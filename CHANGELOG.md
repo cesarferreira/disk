@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### 🚀 Features
 
-- Browse the last completed scan while disk refreshes it in the background.
+- Browse and delete verified files and folders from the last completed scan while disk refreshes it in the background.
 - Refresh changed folders automatically on supported local disks while disk is open.
 
 ### ⚡ Performance

@@ -15,7 +15,7 @@ pub trait Source {
     /// How the scan root is shown, such as "~".
     fn label(&self) -> &str;
     fn scan(&self) -> &Scan;
-    /// The refresh in progress when scan() is a read-only preview.
+    /// The refresh in progress when scan() is a cached preview.
     fn refresh(&self) -> Option<&Scan> {
         None
     }

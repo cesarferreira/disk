@@ -7,6 +7,14 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// A compact fingerprint of the observed object, including ctime to catch inode reuse.
+pub fn stamp(stat: &fs::Metadata) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    (stat.dev(), stat.ino(), stat.ctime(), stat.ctime_nsec()).hash(&mut hash);
+    hash.finish()
+}
+
 fn entry(item: fs::DirEntry, device: u64) -> Option<Entry> {
     let stat = item.metadata().ok()?;
     if stat.is_symlink() || (stat.is_dir() && stat.dev() != device) {
@@ -15,6 +23,7 @@ fn entry(item: fs::DirEntry, device: u64) -> Option<Entry> {
     let name = item.file_name().to_string_lossy().into_owned();
     let mtime = stat.mtime() as f64 * 1000.0 + stat.mtime_nsec() as f64 / 1e6;
     Some(Entry {
+        stamp: stamp(&stat),
         name,
         dir: stat.is_dir(),
         bytes: if stat.is_dir() {

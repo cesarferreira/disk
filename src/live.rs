@@ -285,7 +285,7 @@ impl Drop for Live {
 
 impl Source for Live {
     fn live(&self) -> bool {
-        self.preview.is_none()
+        true
     }
 
     fn label(&self) -> &str {
@@ -303,10 +303,19 @@ impl Source for Live {
     fn scan_mut(&mut self) -> &mut Scan {
         // Deletions detach folders from the arena. Never resurrect them from a preview.
         self.finish_save();
-        self.detached = true;
         if let Some(path) = &self.cache {
             let _ = fs::remove_file(path);
         }
+        if let Some(mut preview) = self.preview.take() {
+            // The target IDs belong to the displayed tree, not the new one. Discard any
+            // pre-delete listings (including queued replays) and rebuild behind that view.
+            self.restart();
+            if Arc::get_mut(&mut preview).is_none() {
+                preview = Arc::new(preview.summary());
+            }
+            return Arc::get_mut(self.preview.insert(preview)).expect("exclusive preview");
+        }
+        self.detached = true;
         &mut self.scan
     }
 
@@ -322,6 +331,10 @@ impl Source for Live {
     }
 
     fn tick(&mut self, _time: f64) {
+        if self.crawl.is_none() && self.scan.done && self.preview.is_some() {
+            // Restart after a deletion couldn't reopen the root.
+            self.preview = None;
+        }
         if self.crawl.is_none()
             && self.scan.done
             && self.last_check.elapsed() >= Duration::from_secs(2)
@@ -393,6 +406,7 @@ pub struct Deletion {
     target: String,
     device: u64,
     inode: u64,
+    expected_stamp: Option<u64>,
 }
 
 fn real(path: &str) -> Result<String> {
@@ -401,7 +415,12 @@ fn real(path: &str) -> Result<String> {
 
 impl Deletion {
     /// Captures the entry shown in the prompt so confirmation can reject a replacement.
-    pub fn prepare(root: &str, path: &str, directory: bool) -> Result<Self> {
+    pub fn prepare(
+        root: &str,
+        path: &str,
+        directory: bool,
+        expected_stamp: Option<u64>,
+    ) -> Result<Self> {
         let prefix = join(root, "");
         if !path.starts_with(&prefix) || path == prefix {
             bail!("The item must be inside the scan root.");
@@ -417,6 +436,7 @@ impl Deletion {
             target,
             device,
             inode: 0,
+            expected_stamp,
         };
         deletion.inode = deletion.check()?;
         Ok(deletion)
@@ -432,6 +452,12 @@ impl Deletion {
             || real(&self.target)? != self.target
         {
             return Err(changed());
+        }
+        if self
+            .expected_stamp
+            .is_some_and(|stamp| stamp != crate::walk::stamp(&stat))
+        {
+            bail!("The item changed since the cached scan. Wait for fresh results and try again.");
         }
         Ok(stat.ino())
     }
@@ -590,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_scan_is_read_only_until_refreshed_and_replaced() {
+    fn cached_scan_is_available_until_refreshed_and_replaced() {
         let dir = temp("preview");
         let root = dir.join("root");
         let path = dir.join("cache");
@@ -612,7 +638,7 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(5));
         }
-        assert!(!source.live());
+        assert!(source.live() && source.refresh().is_some());
         assert_eq!(source.scan().largest(), old.largest());
         assert_eq!(source.scan().root().kinds, old.root().kinds);
         assert_eq!(
@@ -622,7 +648,7 @@ mod tests {
         source.crawl = crawl;
         for _ in 0..100 {
             source.tick(0.0);
-            if source.live() {
+            if source.refresh().is_none() {
                 break;
             }
             thread::sleep(Duration::from_millis(5));
@@ -739,9 +765,9 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
             live.check_changes();
         }
-        assert!(!live.live());
+        assert!(live.live() && live.refresh().is_some());
         finish(&mut live);
-        assert!(live.live());
+        assert!(live.refresh().is_none());
         assert!(live.scan.root().bytes >= 65536.0);
         live.check_changes();
         assert!(live.crawl.is_none());
@@ -751,21 +777,96 @@ mod tests {
     }
 
     #[test]
+    fn deleting_from_a_preview_discards_pre_delete_results_and_rewrites_the_cache() {
+        let dir = temp("preview-delete");
+        let root = dir.join("root");
+        let cache = dir.join("cache");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("large"), vec![1; 65536]).unwrap();
+        fs::write(root.join("sub/item"), vec![2; 4096]).unwrap();
+        let root_text = root.to_string_lossy().into_owned();
+        let mut source = Live::with_cache(root_text.clone(), Some(cache.clone())).unwrap();
+        finish(&mut source);
+        for directory in [false, true] {
+            // Simulate the queued walk having already seen the item while the prompt is up.
+            let preview = Preview::load(&cache, &root_text).unwrap();
+            source.preview = Some(Arc::new(preview));
+            // Incremental workers can still hold an Arc to the displayed tree.
+            let worker = directory.then(|| source.preview.clone().unwrap());
+            let scan = source.scan();
+            let before = scan.files;
+            let folder = scan.root().children[0];
+            let file = scan.largest()[0].clone();
+            let (path, stamp) = if directory {
+                (&scan.folder(folder).path, scan.folder(folder).stamp)
+            } else {
+                (&file.path, file.stamp)
+            };
+            let deletion = Deletion::prepare(&root_text, path, directory, Some(stamp)).unwrap();
+            deletion.run().unwrap();
+            if directory {
+                source.scan_mut().remove_folder(folder);
+            } else {
+                source.scan_mut().remove_file(&file);
+            }
+            assert!(!cache.exists());
+            assert_eq!(source.scan().files, before - 1);
+            if let Some(worker) = worker {
+                assert_eq!(worker.files, before);
+            }
+            assert!(!source.scan().largest().contains(&file));
+            let bytes = source.scan().root().bytes;
+            finish(&mut source);
+            assert!(source.refresh().is_none());
+            assert_eq!(source.scan().files, before - 1);
+            assert_eq!(source.scan().root().bytes, bytes);
+            assert_eq!(Preview::load(&cache, &root_text).unwrap().files, before - 1);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cached_deletion_rejects_replacements_before_and_after_the_prompt() {
+        let root = temp("stale");
+        let text = root.to_string_lossy();
+        for directory in [false, true] {
+            let path = join(&text, if directory { "folder" } else { "file" });
+            let create = || {
+                if directory {
+                    fs::create_dir(&path).unwrap()
+                } else {
+                    fs::write(&path, "same").unwrap()
+                }
+            };
+            create();
+            let stamp = crate::walk::stamp(&fs::symlink_metadata(&path).unwrap());
+            let prepare = || Deletion::prepare(&text, &path, directory, Some(stamp));
+            let pending = prepare().unwrap();
+            fs::rename(&path, format!("{path}.original")).unwrap();
+            create();
+            assert!(prepare().is_err());
+            assert!(pending.run().is_err());
+            assert!(Path::new(&path).exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_deletion_refuses_paths_outside_the_root_and_replaced_items() {
         let root = temp("prepare");
         let root_text = root.to_string_lossy().into_owned();
         fs::write(root.join("a.bin"), "a").unwrap();
-        assert!(Deletion::prepare(&root_text, "/etc/passwd", false).is_err());
-        assert!(Deletion::prepare(&root_text, &join(&root_text, ""), true).is_err());
+        assert!(Deletion::prepare(&root_text, "/etc/passwd", false, None).is_err());
+        assert!(Deletion::prepare(&root_text, &join(&root_text, ""), true, None).is_err());
         let path = join(&root_text, "a.bin");
         // A file isn't a folder.
-        assert!(Deletion::prepare(&root_text, &path, true).is_err());
-        let deletion = Deletion::prepare(&root_text, &path, false).unwrap();
+        assert!(Deletion::prepare(&root_text, &path, true, None).is_err());
+        let deletion = Deletion::prepare(&root_text, &path, false, None).unwrap();
         fs::rename(root.join("a.bin"), root.join("b.bin")).unwrap();
         fs::write(root.join("a.bin"), "replaced").unwrap();
         assert!(deletion.run().is_err());
         assert!(root.join("a.bin").exists());
-        let deletion = Deletion::prepare(&root_text, &path, false).unwrap();
+        let deletion = Deletion::prepare(&root_text, &path, false, None).unwrap();
         deletion.run().unwrap();
         assert!(!root.join("a.bin").exists());
         fs::remove_dir_all(root).unwrap();

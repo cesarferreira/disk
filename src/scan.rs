@@ -19,6 +19,7 @@ pub const ROOT: Id = 0;
 /// One thing in a folder. `count` > 1 stands for that many files together (the demo uses it).
 #[derive(Clone, Debug)]
 pub struct Entry {
+    pub stamp: u64,
     pub name: String,
     pub dir: bool,
     pub bytes: f64,
@@ -32,6 +33,7 @@ impl Entry {
     pub fn file(name: &str, bytes: f64, mtime: f64) -> Self {
         Self {
             name: name.to_string(),
+            stamp: 0,
             dir: false,
             bytes,
             mtime,
@@ -43,6 +45,7 @@ impl Entry {
     pub fn dir(name: &str, mtime: f64) -> Self {
         Self {
             name: name.to_string(),
+            stamp: 0,
             dir: true,
             bytes: 0.0,
             mtime,
@@ -83,6 +86,7 @@ pub enum Tag {
 
 #[derive(Clone, Debug)]
 pub struct Folder {
+    pub stamp: u64,
     pub name: String,
     pub path: String,
     pub parent: Option<Id>,
@@ -102,6 +106,7 @@ pub struct Folder {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FileInfo {
+    pub stamp: u64,
     pub name: String,
     pub path: String,
     pub bytes: f64,
@@ -120,6 +125,7 @@ struct Snapshot {
     offsets: Vec<u32>,
     // Alternating allocated bytes and modification time, with -1 bytes for a deleted file.
     stats: Vec<f64>,
+    stamps: Vec<u64>,
     max_bytes: f64,
 }
 
@@ -250,6 +256,7 @@ fn new_folder(
     reclaim: Option<&'static str>,
 ) -> Folder {
     Folder {
+        stamp: 0,
         name: name.to_string(),
         path,
         parent,
@@ -287,6 +294,7 @@ fn keep_largest(candidates: &mut Vec<FileInfo>, omitted: &mut bool, file: FileIn
 }
 
 pub struct Scan {
+    summary_only: bool,
     folders: Vec<Folder>,
     pub files: i64,
     pub lists: u64,
@@ -316,6 +324,7 @@ impl Scan {
         let mut waiting = HashMap::new();
         waiting.insert(root.to_string(), ROOT);
         Self {
+            summary_only: false,
             folders: vec![new_folder(root, root.to_string(), None, None, None)],
             files: 0,
             lists: 0,
@@ -398,17 +407,36 @@ impl Scan {
         ids
     }
 
+    // An incremental worker may still own the original scan. Copy only what is displayed.
+    pub fn summary(&self) -> Self {
+        Self {
+            summary_only: true,
+            folders: self.folders.clone(),
+            files: self.files,
+            done: true,
+            reclaimable: self.reclaimable.clone(),
+            candidates: self.largest().to_vec(),
+            ..Self::new(&self.root().path, false)
+        }
+    }
+
     pub fn replay(&self, id: Id) -> Vec<Entry> {
         let mut entries: Vec<_> = self.folders[id]
             .children
             .iter()
-            .map(|&child| Entry::dir(&self.folders[child].name, 0.0))
+            .map(|&child| Entry {
+                stamp: self.folders[child].stamp,
+                ..Entry::dir(&self.folders[child].name, 0.0)
+            })
             .collect();
         if let Some(files) = self.snapshots.get(&id) {
             entries.reserve(files.count());
             for (index, stats) in files.stats.as_chunks::<2>().0.iter().enumerate() {
                 if stats[0] >= 0.0 {
-                    entries.push(Entry::file(files.name(index), stats[0], stats[1]));
+                    entries.push(Entry {
+                        stamp: files.stamps[index],
+                        ..Entry::file(files.name(index), stats[0], stats[1])
+                    });
                 }
             }
         }
@@ -494,23 +522,16 @@ impl Scan {
         }
     }
 
-    fn file_of(
-        folders: &[Folder],
-        id: Id,
-        name: &str,
-        bytes: f64,
-        mtime: f64,
-        link: Option<Link>,
-        index: i64,
-    ) -> FileInfo {
+    fn file_of(folders: &[Folder], id: Id, entry: &Entry, index: i64) -> FileInfo {
         FileInfo {
-            name: name.to_string(),
-            path: join(&folders[id].path, name),
-            bytes,
-            mtime,
+            stamp: entry.stamp,
+            name: entry.name.clone(),
+            path: join(&folders[id].path, &entry.name),
+            bytes: entry.bytes,
+            mtime: entry.mtime,
             top: Self::top_of(folders, id),
             folder: id,
-            link,
+            link: entry.link,
             index,
         }
     }
@@ -600,10 +621,10 @@ impl Scan {
                     let file = Self::file_of(
                         &self.folders,
                         id,
-                        name,
-                        bytes,
-                        snapshot.stats[index * 2 + 1],
-                        None,
+                        &Entry {
+                            stamp: snapshot.stamps[index],
+                            ..Entry::file(name, bytes, snapshot.stats[index * 2 + 1])
+                        },
                         index as i64,
                     );
                     keep_largest(&mut self.candidates, &mut self.omitted, file);
@@ -632,6 +653,7 @@ impl Scan {
         let mut names = String::new();
         let mut offsets: Vec<u32> = vec![0];
         let mut stats: Vec<f64> = Vec::new();
+        let mut stamps = Vec::new();
         let mut max_bytes: f64 = 0.0;
         let mut linked: Vec<FileInfo> = Vec::new();
         let mut totals = [(0.0, 0i64); KINDS.len()];
@@ -657,6 +679,7 @@ impl Scan {
                     tag_of(&entry.name, reclaim, tag),
                     reclaim,
                 ));
+                self.folders[child].stamp = entry.stamp;
                 subfolders.push(child);
                 if reclaim.is_some() {
                     self.reclaimable.push(child);
@@ -664,15 +687,7 @@ impl Scan {
                 continue;
             }
             if let Some(link) = entry.link {
-                let file = Self::file_of(
-                    &self.folders,
-                    id,
-                    &entry.name,
-                    entry.bytes,
-                    entry.mtime,
-                    Some(link),
-                    -1,
-                );
+                let file = Self::file_of(&self.folders, id, entry, -1);
                 linked.push(file.clone());
                 if let Some(group) = self.links.get_mut(&link) {
                     group.push(file);
@@ -693,17 +708,10 @@ impl Scan {
                 offsets.push(names.len() as u32);
                 stats.push(entry.bytes);
                 stats.push(entry.mtime);
+                stamps.push(entry.stamp);
                 max_bytes = max_bytes.max(entry.bytes);
                 if fits(&self.candidates, entry.bytes) {
-                    let file = Self::file_of(
-                        &self.folders,
-                        id,
-                        &entry.name,
-                        entry.bytes,
-                        entry.mtime,
-                        None,
-                        index as i64,
-                    );
+                    let file = Self::file_of(&self.folders, id, entry, index as i64);
                     keep_largest(&mut self.candidates, &mut self.omitted, file);
                 } else {
                     self.omitted = true;
@@ -722,6 +730,7 @@ impl Scan {
                 Snapshot {
                     names,
                     offsets,
+                    stamps,
                     stats,
                     max_bytes,
                 },
@@ -828,7 +837,12 @@ impl Scan {
 
     pub fn remove_file(&mut self, file: &FileInfo) {
         let removed = |item: &FileInfo| item.path == file.path;
-        if file.link.is_some() {
+        if self.summary_only {
+            // No deletion index: the new walk resolves hard link ownership and refills the list.
+            if !self.candidates.iter().any(removed) {
+                return;
+            }
+        } else if file.link.is_some() {
             let Some(linked) = self.folder_links.get_mut(&file.folder) else {
                 return;
             };

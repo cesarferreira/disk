@@ -80,7 +80,7 @@ disk update          # update to the latest release
 | `r` | Force a full scan without reusing cached listings |
 | `q` | Quit |
 
-Successful deletions update the current scan in place and keep the current folder open. A filesystem error during folder removal triggers a rescan because some contents may already have been removed. Deletion is available in live scans only.
+You can delete during a scan or refresh. For cached results, `disk` checks the selected item against its scanned identity before showing the prompt and again when you confirm. If the item has changed, wait for fresh results and select it again. Successful deletions update the displayed totals immediately and keep the current folder open. Deleting from a cached view restarts the background walk so older results cannot restore the item. A filesystem error during folder removal triggers a rescan because some contents may already have been removed. Deletion is available in live scans only.
 
 ## How it counts
 
@@ -146,7 +146,7 @@ The demo lives in `src/demo.rs` and the real filesystem in `src/live.rs`; both i
 
 **Some folders show as empty on macOS.** Folders such as `~/Library/Mail` are protected by privacy settings. Give your terminal Full Disk Access in System Settings → Privacy & Security, then press `r`.
 
-**Repeat scans.** When you reopen a folder or disk, `disk` shows the last completed scan as `CACHED` while it refreshes in the background. You can browse immediately, but deletion waits for fresh results. Press `r` to start over without the preview. Folder names, totals and the largest file paths and sizes are stored in `~/.cache/disk/scan-v1-*` (or under `$XDG_CACHE_HOME/disk`). Remove these files to clear the previews.
+**Repeat scans.** When you reopen a folder or disk, `disk` shows the last completed scan as `CACHED` while it refreshes in the background. You can browse and delete verified items immediately. Press `r` to start over without the preview. Folder names, totals, largest file paths and sizes, and identity fingerprints are stored in `~/.cache/disk/scan-v2-*` (or under `$XDG_CACHE_HOME/disk`). Remove these files to clear the previews. Older `scan-v1-*` files lack identity fingerprints, so disk ignores them.
 
 **Live changes.** On supported local filesystems, disk checks for changes every two seconds after a scan finishes (inotify on Linux, FSEvents on macOS). It rereads changed and new folders, checks folders containing hard links again, and rebuilds totals from the other folders’ in-memory listings. If events are lost, disk walks the tree again. If watching is unavailable, including on network mounts or when watch limits are reached, use `r` for a full scan. Nothing runs after you quit: reopening always validates the whole tree behind the preview, since editing an existing file may not change its folder’s timestamp.
 

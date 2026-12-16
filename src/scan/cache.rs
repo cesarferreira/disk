@@ -1,4 +1,4 @@
-//! Read-only previews: folder totals and the largest files, not the per-file deletion index.
+//! Compact previews: folder totals and the largest files, not the per-file deletion index.
 use super::{FileInfo, Id, ROOT, Scan, join, new_folder, reclaim_of};
 use bincode::Options;
 use serde::{Deserialize, Serialize};
@@ -17,11 +17,12 @@ fn hash(value: impl Hash) -> u64 {
 }
 
 pub fn path(root: &str) -> Option<PathBuf> {
-    Some(crate::update::cache_dir()?.join(format!("scan-v1-{:016x}", hash(root))))
+    Some(crate::update::cache_dir()?.join(format!("scan-v2-{:016x}", hash(root))))
 }
 
 #[derive(Serialize, Deserialize)]
 struct Totals {
+    stamp: u64,
     parent: Option<Id>,
     name: String,
     bytes: f64,
@@ -43,6 +44,7 @@ impl Preview {
                 .folders
                 .iter()
                 .map(|f| Totals {
+                    stamp: f.stamp,
                     parent: f.parent,
                     name: f.name.clone(),
                     bytes: f.bytes,
@@ -115,7 +117,14 @@ impl Preview {
                     scan.reclaimable.push(id);
                 }
             }
+            let inherited = scan.folders[id]
+                .parent
+                .and_then(|parent| scan.folders[parent].tag);
             let folder = &mut scan.folders[id];
+            folder.stamp = row.stamp;
+            if id != ROOT {
+                folder.tag = super::tag_of(&folder.name, folder.reclaim, inherited);
+            }
             folder.bytes = row.bytes;
             folder.files = row.files;
             folder.kinds = row.kinds;
@@ -128,6 +137,7 @@ impl Preview {
         scan.candidates = preview.largest;
         scan.files = scan.root().files;
         scan.done = true;
+        scan.summary_only = true;
         Some(scan)
     }
 }

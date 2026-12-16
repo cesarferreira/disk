@@ -28,7 +28,7 @@ const FPS: u64 = 30;
     about = "See what is filling your disk, while it scans",
     long_about = "See what is filling your disk, while it scans.\n\n\
                   Without a path, opens on your disks: pick one to scan. With a path, scans it.\n\
-                  Last scan results are read-only while disk refreshes them in the background.\n\
+                  You can delete verified items while cached results refresh in the background.\n\
                   On supported local disks, changes refresh automatically while disk is open.\n\
                   Shows folders by size, the largest files, and what could be deleted because\n\
                   it rebuilds on its own.",
