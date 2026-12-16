@@ -2,17 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-16
 
 ### 🚀 Features
 
-- Browse and delete verified files and folders from the last completed scan while disk refreshes it in the background.
-- Refresh changed folders automatically on supported local disks while disk is open.
+- Show cached disk scans while refreshing in the background
+- Delete verified files and folders while cached scans refresh
 
 ### ⚡ Performance
 
-- Reuse unchanged folder rankings, batch size totals and share slow file metadata reads across workers.
-
+- Speed up disk scans and redraws and refresh changed folders automatically
 ## [0.2.1] - 2026-12-11
 
 ### 🚀 Features
