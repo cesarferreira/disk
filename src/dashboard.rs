@@ -446,6 +446,7 @@ impl Dashboard {
         self.trail.clear();
         self.selected.clear();
         self.chose = false;
+        self.order.clear();
         self.files.clear();
         self.file_focus = false;
         self.selected_file.clear();
@@ -666,8 +667,15 @@ impl Dashboard {
     // Sections
 
     fn draw_header(&mut self, canvas: &mut Canvas, area: Rect, folder: Id, now: f64) {
-        let done = self.source.scan().done;
-        let label = if done { "DONE" } else { "SCANNING" };
+        let cached = self.source.refresh().is_some();
+        let done = !cached && self.source.scan().done;
+        let label = if cached {
+            "CACHED"
+        } else if done {
+            "DONE"
+        } else {
+            "SCANNING"
+        };
         let color = if done { GREEN } else { BLUE };
         let pulse = if done {
             1.0
@@ -742,15 +750,22 @@ impl Dashboard {
     /// What's being scanned, and how far along the scan is.
     fn draw_progress(&mut self, canvas: &mut Canvas, area: Rect, now: f64) {
         let end = area.x + area.columns;
+        let refresh = self.source.refresh();
         let (done, files, at, progress) = {
-            let scan = self.source.scan();
+            let scan = refresh.unwrap_or_else(|| self.source.scan());
             (scan.done, scan.files, scan.at.clone(), scan.progress())
         };
         put(
             canvas,
             area.x,
             area.y,
-            if done { "SCANNED" } else { "SCANNING" },
+            if refresh.is_some() {
+                "REFRESHING"
+            } else if done {
+                "SCANNED"
+            } else {
+                "SCANNING"
+            },
             if done { GREEN } else { BLUE },
             BG,
             false,
@@ -1412,8 +1427,32 @@ impl Dashboard {
             self.draw_disks(&mut canvas, screen.inset(1, 3), time, now);
             return;
         }
+        let cached_path = self
+            .source
+            .refresh()
+            .map(|_| self.source.scan().rel_of(self.current()));
         self.source.tick(time);
-        if self.source.scan().done && self.took_seconds < 0.0 {
+        if let Some(path) = cached_path
+            && self.source.refresh().is_none()
+        {
+            // Folder IDs depend on worker order. Follow names back to the deepest surviving folder.
+            let scan = self.source.scan();
+            self.trail = vec![ROOT];
+            for name in path.split('/').filter(|name| !name.is_empty()) {
+                let Some(&id) = scan
+                    .folder(self.current())
+                    .children
+                    .iter()
+                    .find(|&&id| scan.folder(id).name == name)
+                else {
+                    break;
+                };
+                self.trail.push(id);
+            }
+            self.order.clear();
+            self.files.clear();
+        }
+        if self.source.refresh().is_none() && self.source.scan().done && self.took_seconds < 0.0 {
             self.took_seconds = time;
         }
         if self.trail.is_empty() {
@@ -1961,7 +2000,7 @@ mod tests {
         fs::write(&large_file, vec![0u8; 64 * 1024]).unwrap();
         fs::write(&small_file, vec![0u8; 32 * 1024]).unwrap();
         fs::write(folder.join("nested.txt"), "inside").unwrap();
-        let source = Live::new(&root.to_string_lossy()).unwrap();
+        let source = Live::with_cache(root.to_string_lossy().into_owned(), None).unwrap();
         let mut app = TestApp::new(Dashboard::new(Box::new(source)), 110, 30);
 
         let screen = app.wait_for("● DONE");

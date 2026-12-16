@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub mod cache;
+
 pub type Id = usize;
 /// A file with more than one hard link: its device and inode. The same key is the same file.
 pub type Link = (u64, u64);
@@ -98,7 +100,7 @@ pub struct Folder {
     pub reclaim: Option<&'static str>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FileInfo {
     pub name: String,
     pub path: String,

@@ -145,6 +145,8 @@ The demo lives in `src/demo.rs` and the real filesystem in `src/live.rs`; both i
 
 **Some folders show as empty on macOS.** Folders such as `~/Library/Mail` are protected by privacy settings. Give your terminal Full Disk Access in System Settings → Privacy & Security, then press `r`.
 
+**Repeat scans.** When you reopen a folder or disk, `disk` shows the last completed scan as `CACHED` while it refreshes in the background. You can browse immediately, but deletion waits for fresh results. Press `r` to start over without the preview. Folder names, totals and the largest file paths and sizes are stored in `~/.cache/disk/scan-v1-*` (or under `$XDG_CACHE_HOME/disk`). Remove these files to clear the previews.
+
 **The first scan is slow.** A cold filesystem cache makes every `lstat` hit the disk. The screen stays responsive, and scans after that are much faster.
 
 **A network home folder takes minutes.** On NFS every file costs a round trip, so a folder with hundreds of thousands of small files (`~/.cache/bazel`, `~/.npm`) takes a while even with 32 at a time. Filesystems don't store folder sizes, so there is no shortcut: `du` and Finder count every file too.

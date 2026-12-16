@@ -6,6 +6,7 @@
 // WORKERS of them going at once.
 
 use crate::disks;
+use crate::scan::cache::{self, Preview};
 use crate::scan::{Entry, Scan, join};
 use crate::source::{DiskSpace, Source, wall_ms};
 use anyhow::{Context, Result, anyhow, bail};
@@ -180,27 +181,60 @@ pub struct Live {
     label: String,
     scan: Scan,
     crawl: Option<Crawl>,
+    cache: Option<PathBuf>,
+    loading: Option<(Receiver<Option<Scan>>, Instant)>,
+    preview: Option<Scan>,
+    saving: Option<thread::JoinHandle<()>>,
 }
 
 impl Live {
     /// Starts scanning `path`. Fails here, before the screen opens, when it can't be read.
     pub fn new(path: &str) -> Result<Self> {
         let root = resolve(path);
+        let cache = cache::path(&root);
+        Self::with_cache(root, cache)
+    }
+
+    pub(crate) fn with_cache(root: String, cache: Option<PathBuf>) -> Result<Self> {
         disks::space(&root).with_context(|| format!("can't read {root}"))?;
+        let crawl = Crawl::start(&root, WORKERS)?;
         let mut live = Self {
             label: label_of(&root, &home()),
             scan: Scan::new(&root, false),
-            crawl: None,
+            crawl: Some(crawl),
+            cache,
+            loading: None,
+            preview: None,
+            saving: None,
             root,
         };
-        live.restart();
+        if let Some(path) = live.cache.clone() {
+            let root = live.root.clone();
+            let (tx, rx) = mpsc::channel();
+            let _ = thread::Builder::new().spawn(move || {
+                let _ = tx.send(Preview::load(&path, &root));
+            });
+            live.loading = Some((rx, Instant::now()));
+        }
         Ok(live)
+    }
+
+    fn finish_save(&mut self) {
+        if let Some(handle) = self.saving.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.finish_save();
     }
 }
 
 impl Source for Live {
     fn live(&self) -> bool {
-        true
+        self.preview.is_none()
     }
 
     fn label(&self) -> &str {
@@ -208,10 +242,19 @@ impl Source for Live {
     }
 
     fn scan(&self) -> &Scan {
-        &self.scan
+        self.preview.as_ref().unwrap_or(&self.scan)
+    }
+
+    fn refresh(&self) -> Option<&Scan> {
+        self.preview.as_ref().map(|_| &self.scan)
     }
 
     fn scan_mut(&mut self) -> &mut Scan {
+        // Deletions detach folders from the arena. Never resurrect them from a preview.
+        self.finish_save();
+        if let Some(path) = self.cache.take() {
+            let _ = fs::remove_file(path);
+        }
         &mut self.scan
     }
 
@@ -227,12 +270,37 @@ impl Source for Live {
     }
 
     fn tick(&mut self, _time: f64) {
+        // Workers are already walking. Don't let a slow cache hold back live results.
+        if let Some((rx, started)) = &self.loading {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) if started.elapsed() < Duration::from_secs(1) => return,
+                Ok(preview) if !self.scan.done => self.preview = preview,
+                _ => {}
+            }
+            self.loading = None;
+        }
         if let Some(crawl) = &self.crawl {
             drain(&crawl.listings, &mut self.scan, BUDGET);
+            if self.scan.done {
+                self.crawl = None;
+                self.preview = None;
+                if let Some(path) = self.cache.clone() {
+                    let preview = Preview::new(&self.scan);
+                    self.saving = thread::Builder::new()
+                        .spawn(move || {
+                            let _ = preview.save(&path);
+                        })
+                        .ok();
+                }
+            }
         }
     }
 
     fn restart(&mut self) {
+        self.finish_save();
+        self.loading = None;
+        self.preview = None;
+        self.cache = cache::path(&self.root);
         self.crawl = None;
         self.scan = Scan::new(&self.root, false);
         // A root that can't be listed any more scans as empty.
@@ -432,7 +500,7 @@ mod tests {
         let root = temp("live");
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::write(root.join("a/b/x.bin"), vec![1u8; 8192]).unwrap();
-        let mut source = Live::new(&root.to_string_lossy()).unwrap();
+        let mut source = Live::with_cache(root.to_string_lossy().into_owned(), None).unwrap();
         for _ in 0..200 {
             source.tick(0.0);
             if source.scan().done {
@@ -450,6 +518,58 @@ mod tests {
             .collect();
         assert_eq!(names, ["x.bin"]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cached_scan_is_read_only_until_refreshed_and_replaced() {
+        let dir = temp("preview");
+        let root = dir.join("root");
+        let path = dir.join("cache");
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        fs::write(root.join("node_modules/old"), vec![1; 8192]).unwrap();
+        let old = scan_of(&root, 1);
+        Preview::new(&old).save(&path).unwrap();
+        let root = root.to_string_lossy().into_owned();
+        assert!(Preview::load(&path, "/elsewhere").is_none());
+        fs::remove_dir_all(join(&root, "node_modules")).unwrap();
+        fs::write(join(&root, "new"), vec![1; 4096]).unwrap();
+        let mut source = Live::with_cache(root.clone(), Some(path.clone())).unwrap();
+        // Hold the live listings back until we've inspected the preview.
+        let crawl = source.crawl.take();
+        for _ in 0..100 {
+            source.tick(0.0);
+            if source.refresh().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!source.live());
+        assert_eq!(source.scan().largest(), old.largest());
+        assert_eq!(source.scan().root().kinds, old.root().kinds);
+        assert_eq!(
+            source.scan().folder(source.scan().reclaimable[0]).reclaim,
+            Some("node_modules")
+        );
+        source.crawl = crawl;
+        for _ in 0..100 {
+            source.tick(0.0);
+            if source.live() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(source.live() && source.scan().done);
+        assert_eq!(source.scan().largest()[0].name, "new");
+        source.finish_save();
+        assert_eq!(
+            Preview::load(&path, &root).unwrap().largest(),
+            source.scan().largest()
+        );
+        source.scan_mut();
+        assert!(!path.exists());
+        fs::write(&path, b"broken").unwrap();
+        assert!(Preview::load(&path, &root).is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -15,6 +15,10 @@ pub trait Source {
     /// How the scan root is shown, such as "~".
     fn label(&self) -> &str;
     fn scan(&self) -> &Scan;
+    /// The refresh in progress when scan() is a read-only preview.
+    fn refresh(&self) -> Option<&Scan> {
+        None
+    }
     fn scan_mut(&mut self) -> &mut Scan;
     fn disk(&self) -> DiskSpace;
     /// The wall clock, in milliseconds: file ages are counted from it.

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### 🚀 Features
+
+- Browse the last completed scan while disk refreshes it in the background.
+
 ## [0.2.1] - 2026-12-11
 
 ### 🚀 Features

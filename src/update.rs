@@ -73,11 +73,15 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn cache_path() -> Option<PathBuf> {
+pub fn cache_dir() -> Option<PathBuf> {
     let base = env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("disk").join("latest-version"))
+    Some(base.join("disk"))
+}
+
+fn cache_path() -> Option<PathBuf> {
+    Some(cache_dir()?.join("latest-version"))
 }
 
 /// What the cache file written by `remember` already answers.
